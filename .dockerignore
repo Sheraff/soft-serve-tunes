@@ -1,0 +1,35 @@
+# What the image build does not get to see. Everything it needs comes from
+# the tracked files.
+
+# Made again inside the build.
+node_modules
+.next
+out
+build
+*.tsbuildinfo
+
+# Secrets and settings: they reach a container when it starts, never through
+# the image. The example file has no real value and is not needed either.
+.env*
+*.pem
+
+# Local databases and logs.
+prisma/*.sqlite
+prisma/*.sqlite-journal
+*.log
+core
+
+# Not used by the build or by the running app.
+.git
+.github
+.vscode
+.DS_Store
+favicon.ai
+favicon.png
+architecture.svg
+*.md
+Dockerfile
+.dockerignore
+
+# fpcalc for macOS. The image is Linux.
+src/server/persistent/bin/fpcalc/fpcalc-darwin-*
