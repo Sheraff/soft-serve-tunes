@@ -1,0 +1,41 @@
+# Builds the image on every push to blur-image-previews, the branch that is
+# served, and publishes it as ghcr.io/sheraff/soft-serve-tunes:main. The
+# server that runs the app looks for a newer image by itself; nothing here
+# knows about it.
+#
+# The tag is `main` although the branch is not: it names the version that is
+# served, as for the other apps, so the server's side stays the same if the
+# served branch changes one day. Only the `branches:` line below would change.
+name: image
+
+on:
+  push:
+    branches: [blur-image-previews]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The build does not need the job's token.
+          persist-credentials: false
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ghcr.io/sheraff/soft-serve-tunes:main
+          # Ties the package to this repository.
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          # The public values written into the image (the site's address, the
+          # WebSocket address, the library's folder) are the defaults in the
+          # Dockerfile. No secret is needed to build.
