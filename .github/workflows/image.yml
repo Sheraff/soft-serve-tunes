@@ -1,35 +1,47 @@
 # Builds the image on every push to blur-image-previews, the branch that is
 # served, and publishes it as ghcr.io/sheraff/soft-serve-tunes:main. The
-# server that runs the app looks for a newer image by itself; nothing here
-# knows about it.
+# last job then tells the server that runs the app that a new image is
+# there. If that is not set up, the server finds the image by itself within
+# half an hour.
 #
 # The tag is `main` although the branch is not: it names the version that is
 # served, as for the other apps, so the server's side stays the same if the
 # served branch changes one day. Only the `branches:` line below would change.
+#
+# Every action is named by the full hash of a commit, with its version in a
+# comment: a tag can be moved to other code, a commit cannot.
+#
+# The last job needs two variables of the repository (Settings, Secrets and
+# variables, Actions, Variables). Neither is a secret:
+#
+#   HIVE_UPDATER_URL   the address of the receiver on the server
+#   HIVE_UPDATER_APP   the app's name on the server
 name: image
 
 on:
   push:
     branches: [blur-image-previews]
 
-permissions:
-  contents: read
-  packages: write
+# No job has a right that it does not ask for below.
+permissions: {}
 
 jobs:
   image:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The build does not need the job's token.
           persist-credentials: false
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v7
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           push: true
@@ -39,3 +51,27 @@ jobs:
           # The public values written into the image (the site's address, the
           # WebSocket address, the library's folder) are the defaults in the
           # Dockerfile. No secret is needed to build.
+
+  # Skipped when HIVE_UPDATER_URL is not set. Fails when the server could not
+  # be told, or could not start the new image.
+  tell:
+    if: vars.HIVE_UPDATER_URL != ''
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      # Lets the job ask GitHub for a signed token that says which
+      # repository and which run it is. The receiver checks it; no secret is
+      # stored. The job has no other right, and no code but the lines below.
+      id-token: write
+    steps:
+      - name: Tell the server
+        env:
+          UPDATER: ${{ vars.HIVE_UPDATER_URL }}
+          APP: ${{ vars.HIVE_UPDATER_APP }}
+        run: |
+          set -euo pipefail
+          token=$(curl -sS --fail -G -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            --data-urlencode "audience=$UPDATER" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r .value)
+          echo "::add-mask::$token"
+          curl -sS --fail-with-body --retry 8 --retry-max-time 120 --retry-connrefused --max-time 2760 \
+            -H "Authorization: Bearer $token" --json "{\"app\":\"$APP\"}" "$UPDATER/update"
