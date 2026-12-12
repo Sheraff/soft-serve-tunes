@@ -1,45 +1,21 @@
-# Builds the image on every push to blur-image-previews, the branch that is
-# served, and publishes it as ghcr.io/sheraff/soft-serve-tunes:main.
-# The owner deploys a reviewed image manually through Hive.
-#
-# The tag is `main` although the branch is not: it names the version that is
-# served, as for the other apps, so the server's side stays the same if the
-# served branch changes one day. Only the `branches:` line below would change.
-#
-# Every action is named by the full hash of a commit, with its version in a
-# comment: a tag can be moved to other code, a commit cannot.
+# The served branch publishes :main and a full commit tag. The owner
+# deploys a reviewed image manually through Hive.
 name: image
 
 on:
   push:
     branches: [blur-image-previews]
 
-# No job has a right that it does not ask for below.
 permissions: {}
-
 jobs:
   image:
-    runs-on: ubuntu-latest
+    uses: Sheraff/hive/.github/workflows/deploy.yml@c253b61bc0b90a5a1778fd7f615d7b3ab5101f1c
     permissions:
       contents: read
       packages: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # The build does not need the job's token.
-          persist-credentials: false
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          push: true
-          tags: ghcr.io/sheraff/soft-serve-tunes:main
-          # Ties the package to this repository.
-          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-          # The public values written into the image (the site's address, the
-          # WebSocket address, the library's folder) are the defaults in the
-          # Dockerfile. No secret is needed to build.
+      # The called workflow declares this only for its skipped notification job.
+      id-token: write
+    with:
+      app: soft-serve-tunes
+      branch: blur-image-previews
+      notify: false
