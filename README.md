@@ -20,6 +20,30 @@ https://user-images.githubusercontent.com/1325721/212537689-021062ec-f67c-4b37-8
 | `npm run db`    | runs necessary prisma scripts after a change in schema                                                                                                                                            |
 | `npm run spawn` | starts a process in `pm2` after a build (if a process already exists, you should `pm2 delete soft-serve-tunes` before)                                                                            |
 | `npm run wake`  | server cold start is quite long (because we're verifying all files in case anything changed while the server was off) ; this command starts the cold-start process without having to open the app |
+| `npm test`      | runs the tests in `test/` with fakes for the database, the music library and the network (needs Node 23.6 or later)                                                                              |
+
+## Watcher metrics
+
+The file watcher can serve [Prometheus text](https://prometheus.io/docs/instrumenting/exposition_formats/#text-based-format) (format 0.0.4) at `GET /metrics` on a separate, private listener. It is off unless `METRICS_PORT` is set.
+
+| variable       | value                                                                                                                                                                                       |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `METRICS_PORT` | a whole number from 1 to 65535, other than the app's port (`PORT`, or 3000) and `WEBSOCKET_SERVER_PORT`. Unset or empty: no listener. Any other value: no listener and one line in the log. |
+| `METRICS_HOST` | `127.0.0.1` when unset. `0.0.0.0` only inside a container, with the port published on the host's loopback only (`-p 127.0.0.1:PORT:PORT`). Any other value: no listener.                   |
+
+Never route this port publicly. The listener starts in the app's process when the watcher is first loaded (the first tRPC call, upload or cold start), once per process, and never keeps the process alive. If it cannot listen, for example because another process holds the port, it logs one line and the app runs on without it. It answers `GET` and `HEAD` on `/metrics` only. A request reads numbers kept in memory and the length of the watcher's queues: it never reads files, queries the database or starts work.
+
+| metric                                 | type                | meaning                                                                                                                                                                                         |
+| -------------------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `watcher_pending_changes`              | gauge               | changed files waiting out the 3-second debounce, one per inode. A change counts from when its stats (addition) or its database row (removal) have been read.                                |
+| `watcher_backlog`                      | gauge               | changes past the debounce and not finished, including the one being processed (one at a time)                                                                                                   |
+| `watcher_state{state}`                 | gauge, one-hot      | `starting` from (re)initialization until chokidar is ready, then `ready`. `error` once the current watcher has reported an error: it may still be watching. Only a restart, such as an upload's wake-up, clears it. |
+| `watcher_processed_total`              | counter             | finished attempts at a queued change, successful or failed                                                                                                                                      |
+| `watcher_failures_total`               | counter             | attempts that threw, a subset of `watcher_processed_total`                                                                                                                                      |
+| `watcher_processing_duration_seconds`  | histogram           | duration of each attempt, buckets from 0.1 to 300 seconds. Its `_count` equals `watcher_processed_total`.                                                                                        |
+| `process_start_time_seconds`           | gauge               | when the Node process started, in Unix seconds. The counters start at 0 with it.                                                                                                                |
+
+A failure is counted only when an attempt throws, such as a move or a removal whose database write fails (removals retry first). Many problems are handled further down and end as a processed attempt with no failure: `createTrack` logs and returns when a file is gone, is not a music file, duplicates another file or could not be saved after its retries, and removing a file whose track is missing only logs. The orphan cleanup that follows a drained queue, and the cold start's own removals, are not attempts and are not measured. No label holds a path, a name, an ID or a tag.
 
 ------
 

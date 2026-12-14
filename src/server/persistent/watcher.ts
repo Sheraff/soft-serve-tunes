@@ -8,6 +8,7 @@ import { unlink } from "node:fs/promises"
 import log from "utils/logger"
 import retryable from "utils/retryable"
 import { socketServer } from "utils/typedWs/server"
+import { recordAttempt, setWatcherState, startMetricsServer } from "server/persistent/metrics"
 
 type MapValueType<A> = A extends Map<string, infer V> ? V : never
 
@@ -34,6 +35,7 @@ class MyWatcher {
 	// close watcher on process exit signal
 
 	async init() {
+		setWatcherState("starting")
 		if (this.watcher) {
 			log("info", "wait", "fswatcher", "restarting...")
 			await this.watcher.close()
@@ -41,7 +43,7 @@ class MyWatcher {
 			log("info", "wait", "fswatcher", "initializing...")
 		}
 
-		this.watcher = chokidar.watch(this.rootFolder, {
+		const watcher = chokidar.watch(this.rootFolder, {
 			ignored: /(^|[\/\\])\../, // ignore dot files
 			persistent: true,
 			atomic: true,
@@ -50,13 +52,21 @@ class MyWatcher {
 				stabilityThreshold: MyWatcher.DELAY - 100,
 			},
 		})
+		this.watcher = watcher
 		this.watcher.on("add", this.onAdd)
 		this.watcher.on("unlink", this.onUnlink)
 		this.watcher.on("unlinkDir", this.onUnlinkMany)
 		this.watcher.on("error", this.onError)
+		// only the current watcher sets the state, not one replaced by a later `init`
+		watcher.on("error", () => {
+			if (this.watcher === watcher) setWatcherState("error")
+		})
 
-		return new Promise((resolve) => {
-			this.watcher?.once("ready", resolve)
+		return new Promise<void>((resolve) => {
+			watcher.once("ready", () => {
+				if (this.watcher === watcher) setWatcherState("ready")
+				resolve()
+			})
 			log("ready", "ready", "fswatcher", `watching ${this.rootFolder}`)
 		})
 	}
@@ -155,13 +165,17 @@ class MyWatcher {
 		if (this.resolveQueue.length === 1) {
 			let nextItem
 			while (nextItem = this.resolveQueue[0]) {
+				const start = performance.now()
+				let failed = false
 				try {
 					await this.resolve(nextItem)
 				} catch (e) {
+					failed = true
 					// catching because failing to add/remove a file shouldn't fail the entire queue
 					log("error", "error", "fswatcher", "Error processing resolveQueue in enqueueResolve")
 					console.error(e)
 				}
+				recordAttempt((performance.now() - start) / 1000, failed)
 				this.resolveQueue.shift()
 			}
 		}
@@ -457,6 +471,13 @@ class MyWatcher {
 export const fileWatcher = (globalThis.fileWatcher || new MyWatcher(env.NEXT_PUBLIC_MUSIC_LIBRARY_FOLDER)) as InstanceType<typeof MyWatcher>
 // @ts-expect-error -- see above
 globalThis.fileWatcher = fileWatcher
+
+// never on the app's port or the WebSocket server's
+const takenPorts = [Number(process.env.PORT ?? 3000), env.WEBSOCKET_SERVER_PORT]
+startMetricsServer(env.METRICS_PORT, env.METRICS_HOST, takenPorts, () => ({
+	pending: fileWatcher.pending.size,
+	backlog: fileWatcher.resolveQueue.length,
+}))
 
 process.addListener("uncaughtException", (error) => {
 	log("error", "error", "fswatcher", "uncaughtException")

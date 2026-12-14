@@ -21,6 +21,9 @@ export const serverSchema = z.object({
   ACOUST_ID_API_KEY: z.string(),
   MUSIC_BRAINZ_USER_AGENT: z.string(),
   WEBSOCKET_SERVER_PORT: z.string().transform(Number),
+  // checked where the metrics endpoint starts: a wrong value turns it off, it never stops the app
+  METRICS_PORT: z.string().optional(),
+  METRICS_HOST: z.string().optional(),
   DAYS_BETWEEN_REFETCH: z.string().transform(days => 1000 * 60 * 60 * 24 * Number(days)),
   ALLOWED_USERS: z.preprocess(
     (string) => {
