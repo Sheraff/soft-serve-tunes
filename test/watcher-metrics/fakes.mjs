@@ -13,6 +13,7 @@ export const env = {
 /** What the fakes answer. Tests replace these functions. */
 export const answers = {
 	createTrack: async () => true,
+	/** Called as (model, method, args), and as ("$transaction", "call", [operations]). */
 	prisma: async () => null,
 }
 
@@ -22,7 +23,10 @@ export async function createTrack(path) {
 }
 
 export const prisma = new Proxy({}, {
-	get: (_, model) => new Proxy({}, {
+	get: (_, model) => model === "$transaction" ? async (operations) => {
+		calls.push("prisma.$transaction")
+		return answers.prisma("$transaction", "call", [operations])
+	} : new Proxy({}, {
 		get: (_, method) => async (...args) => {
 			calls.push(`prisma.${String(model)}.${String(method)}`)
 			return answers.prisma(String(model), String(method), args)
@@ -31,8 +35,8 @@ export const prisma = new Proxy({}, {
 })
 
 export const socketServer = {
-	emit() {
-		calls.push("socketServer.emit")
+	emit(event) {
+		calls.push(`socketServer.emit ${event}`)
 	},
 }
 
@@ -43,8 +47,10 @@ export const chokidar = {
 	watch() {
 		calls.push("chokidar.watch")
 		const watcher = new EventEmitter()
+		// like chokidar 3, closing drops every listener at once, before it resolves
 		watcher.close = async () => {
 			calls.push("watcher.close")
+			watcher.removeAllListeners()
 		}
 		watchers.push(watcher)
 		return watcher

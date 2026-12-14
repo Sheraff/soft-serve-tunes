@@ -8,7 +8,7 @@ import { unlink } from "node:fs/promises"
 import log from "utils/logger"
 import retryable from "utils/retryable"
 import { socketServer } from "utils/typedWs/server"
-import { recordAttempt, setWatcherState, startMetricsServer } from "server/persistent/metrics"
+import { recordAttempt, setWatcherState, startMetricsServer, type WatcherResult } from "server/persistent/metrics"
 
 type MapValueType<A> = A extends Map<string, infer V> ? V : never
 
@@ -57,14 +57,19 @@ class MyWatcher {
 		this.watcher.on("unlink", this.onUnlink)
 		this.watcher.on("unlinkDir", this.onUnlinkMany)
 		this.watcher.on("error", this.onError)
-		// only the current watcher sets the state, not one replaced by a later `init`
+		// only the current watcher sets the state, not one replaced by a later `init`,
+		// and its error stays until the next `init`, even if it becomes ready afterwards
+		let reportedError = false
 		watcher.on("error", () => {
-			if (this.watcher === watcher) setWatcherState("error")
+			if (this.watcher === watcher) {
+				reportedError = true
+				setWatcherState("error")
+			}
 		})
 
 		return new Promise<void>((resolve) => {
 			watcher.once("ready", () => {
-				if (this.watcher === watcher) setWatcherState("ready")
+				if (this.watcher === watcher && !reportedError) setWatcherState("ready")
 				resolve()
 			})
 			log("ready", "ready", "fswatcher", `watching ${this.rootFolder}`)
@@ -166,16 +171,16 @@ class MyWatcher {
 			let nextItem
 			while (nextItem = this.resolveQueue[0]) {
 				const start = performance.now()
-				let failed = false
+				let result: WatcherResult
 				try {
-					await this.resolve(nextItem)
+					result = await this.resolve(nextItem)
 				} catch (e) {
-					failed = true
+					result = "failure"
 					// catching because failing to add/remove a file shouldn't fail the entire queue
 					log("error", "error", "fswatcher", "Error processing resolveQueue in enqueueResolve")
 					console.error(e)
 				}
-				recordAttempt((performance.now() - start) / 1000, failed)
+				recordAttempt((performance.now() - start) / 1000, result)
 				this.resolveQueue.shift()
 			}
 		}
@@ -189,7 +194,12 @@ class MyWatcher {
 		this.cleanupTimeoutId = setTimeout(() => this.cleanup(), MyWatcher.CLEANUP_DELAY)
 	}
 
-	async resolve(entry: MapValueType<typeof this.pending>) {
+	/**
+	 * "success" only when the change is confirmed. It throws when a database
+	 * write fails, and is "unconfirmed" when the change was handled further
+	 * down without confirmation, such as `createTrack` returning false.
+	 */
+	async resolve(entry: MapValueType<typeof this.pending>): Promise<Exclude<WatcherResult, "failure">> {
 		const { removed, added, ino } = entry
 		if (removed && added) {
 			const dbIno = BigInt(ino)
@@ -199,17 +209,23 @@ class MyWatcher {
 				data: { path: addedRelative },
 			})
 			log("event", "event", "fswatcher", `file move ${added} (from ${dirname(relative(dirname(added), removed))})`)
+			return "success"
 		} else if (removed) {
-			await this.removeFileFromDb(removed)
+			const removedWithTrack = await this.removeFileFromDb(removed)
+			return removedWithTrack === true ? "success" : "unconfirmed"
 		} else if (added) {
 			log("event", "event", "fswatcher", `file sent to createTrack ${added}`)
-			await createTrack(added)
+			const created = await createTrack(added)
+			// false covers both a change skipped on purpose (gone, not music, duplicate) and one not saved after retries
+			return created === true || (typeof created === "object" && created !== null) ? "success" : "unconfirmed"
 		} else {
 			log("error", "error", "fswatcher", `could not resolve pending for ${ino} file`)
+			return "unconfirmed"
 		}
 	}
 
-	async removeFileFromDb(path: string) {
+	/** True only when both the file and its track were removed. */
+	async removeFileFromDb(path: string): Promise<boolean> {
 		const relativePath = relative(env.NEXT_PUBLIC_MUSIC_LIBRARY_FOLDER, path)
 		const file = await retryable(() => prisma.file.delete({
 			where: { path: relativePath },
@@ -219,12 +235,14 @@ class MyWatcher {
 			const deletedTrack = await this.removeTrackFromDb(file.trackId)
 			if (deletedTrack) {
 				log("event", "event", "fswatcher", `file removed from ${path}, with associated track ${deletedTrack.name}`)
+				return true
 			} else {
 				log("error", "error", "fswatcher", `file removed from ${path}, but associated track missing id#${file.trackId}`)
 			}
 		} else {
 			log("error", "error", "fswatcher", `database File entry not found for ${path} when trying to remove it`)
 		}
+		return false
 	}
 
 	async removeTrackFromDb(id: string) {

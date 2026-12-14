@@ -6,7 +6,7 @@ import "./hooks.mjs"
 import { parseExposition, valueOf } from "./exposition.mjs"
 
 const metrics = await import("server/persistent/metrics")
-const { readMetricsConfig, recordAttempt, renderMetrics, setWatcherState, startMetricsServer, stopMetricsServer, WATCHER_STATES } = metrics
+const { readMetricsConfig, recordAttempt, renderMetrics, setWatcherState, startMetricsServer, stopMetricsServer, WATCHER_RESULTS, WATCHER_STATES } = metrics
 
 const QUEUES = () => ({ pending: 2, backlog: 1 })
 const TAKEN = [3000, 3001]
@@ -40,22 +40,28 @@ function captureLogs(t) {
 	return lines
 }
 
-test("the exposition follows the wire rules, with every family and no other label than state and le", () => {
+test("the exposition follows the wire rules, with every family and no other label than state, result and le", () => {
 	const samples = parseExposition(renderMetrics({ pending: 0, backlog: 0 }))
 	assert.deepEqual([...new Set(samples.map((s) => s.family))], [
 		"watcher_pending_changes",
 		"watcher_backlog",
 		"watcher_state",
 		"watcher_processed_total",
-		"watcher_failures_total",
 		"watcher_processing_duration_seconds",
 		"process_start_time_seconds",
 	])
 	for (const sample of samples) {
-		for (const label of Object.keys(sample.labels)) assert.ok(["state", "le"].includes(label))
+		for (const label of Object.keys(sample.labels)) assert.ok(["state", "result", "le"].includes(label))
 	}
 	assert.equal(valueOf(samples, "watcher_pending_changes"), 0)
 	assert.equal(valueOf(samples, "watcher_backlog"), 0)
+	// before any attempt, as on a cold start: each result is served, at 0
+	assert.deepEqual(WATCHER_RESULTS, ["success", "failure", "unconfirmed"])
+	assert.deepEqual(
+		samples.filter((s) => s.family === "watcher_processed_total").map((s) => [s.labels.result, s.value]),
+		[["success", 0], ["failure", 0], ["unconfirmed", 0]],
+	)
+	assert.equal(valueOf(samples, "watcher_processing_duration_seconds_count"), 0)
 })
 
 test("the process start time is a fixed Unix time in seconds", () => {
@@ -68,16 +74,17 @@ test("the process start time is a fixed Unix time in seconds", () => {
 test("each attempt counts once in the counters and the histogram", () => {
 	const before = parseExposition(renderMetrics(QUEUES()))
 	const read = (samples, name, labels) => valueOf(samples, name, labels)
-	recordAttempt(0.05, false)
-	recordAttempt(0.3, true)
-	recordAttempt(7, false)
-	recordAttempt(1_000, true)
-	recordAttempt(-1, false) // a clock step back counts as zero seconds
-	recordAttempt(Number.NaN, false)
+	recordAttempt(0.05, "success")
+	recordAttempt(0.3, "failure")
+	recordAttempt(7, "unconfirmed")
+	recordAttempt(1_000, "failure")
+	recordAttempt(-1, "success") // a clock step back counts as zero seconds
+	recordAttempt(Number.NaN, "unconfirmed")
 	const after = parseExposition(renderMetrics(QUEUES()))
 	const delta = (name, labels) => read(after, name, labels) - read(before, name, labels)
-	assert.equal(delta("watcher_processed_total"), 6)
-	assert.equal(delta("watcher_failures_total"), 2)
+	assert.equal(delta("watcher_processed_total", { result: "success" }), 2)
+	assert.equal(delta("watcher_processed_total", { result: "failure" }), 2)
+	assert.equal(delta("watcher_processed_total", { result: "unconfirmed" }), 2)
 	assert.equal(delta("watcher_processing_duration_seconds_count"), 6)
 	assert.equal(delta("watcher_processing_duration_seconds_bucket", { le: "0.1" }), 3)
 	assert.equal(delta("watcher_processing_duration_seconds_bucket", { le: "0.25" }), 3)
@@ -87,6 +94,18 @@ test("each attempt counts once in the counters and the histogram", () => {
 	assert.equal(delta("watcher_processing_duration_seconds_bucket", { le: "300" }), 5)
 	assert.equal(delta("watcher_processing_duration_seconds_bucket", { le: "+Inf" }), 6)
 	assert.ok(Math.abs(delta("watcher_processing_duration_seconds_sum") - 1_007.35) < 1e-9)
+})
+
+test("a result other than the three counts as unconfirmed, never as a success or a failure", () => {
+	const before = parseExposition(renderMetrics(QUEUES()))
+	for (const result of [undefined, null, false, true, "", "processed", "Success", "__proto__", "toString"]) recordAttempt(0.01, result)
+	const after = parseExposition(renderMetrics(QUEUES()))
+	const delta = (name, labels) => valueOf(after, name, labels) - valueOf(before, name, labels)
+	assert.equal(delta("watcher_processed_total", { result: "success" }), 0)
+	assert.equal(delta("watcher_processed_total", { result: "failure" }), 0)
+	assert.equal(delta("watcher_processed_total", { result: "unconfirmed" }), 9)
+	assert.equal(delta("watcher_processing_duration_seconds_count"), 9)
+	assert.equal(after.filter((s) => s.family === "watcher_processed_total").length, 3, "no other series")
 })
 
 test("exactly one state is 1", () => {
@@ -147,7 +166,7 @@ test("serves GET /metrics on loopback only, once per process", async (t) => {
 	const reloaded = await import(new URL("../../src/server/persistent/metrics.ts?reload", import.meta.url).href)
 	assert.notEqual(reloaded.renderMetrics, renderMetrics)
 	assert.equal(reloaded.startMetricsServer(String(port), undefined, TAKEN, QUEUES), server)
-	recordAttempt(0.01, false)
+	recordAttempt(0.01, "success")
 	assert.equal(reloaded.renderMetrics(QUEUES()), renderMetrics(QUEUES()))
 
 	const res = await get(port, "/metrics", "GET", { "Accept-Encoding": "gzip, deflate, br" })

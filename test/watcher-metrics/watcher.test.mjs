@@ -28,6 +28,7 @@ after(async () => {
 beforeEach((t) => {
 	// the watcher's own error logs; the tests read the values from the endpoint
 	t.mock.method(console, "error", () => {})
+	t.mock.method(console, "warn", () => {})
 	t.mock.method(console, "log", () => {})
 	fakes.answers.createTrack = async () => true
 	fakes.answers.prisma = async () => null
@@ -44,17 +45,28 @@ function scrape() {
 	})
 }
 
+const RESULTS = ["success", "failure", "unconfirmed"]
+
+/** One scrape. Every scrape serves the three results, and the histogram counts their sum. */
 async function read() {
 	const samples = await scrape()
-	return {
+	const processed = samples.filter((s) => s.family === "watcher_processed_total")
+	assert.deepEqual(processed.map((s) => s.labels.result), RESULTS, "the three results, every scrape")
+	const values = {
 		pending: valueOf(samples, "watcher_pending_changes"),
 		backlog: valueOf(samples, "watcher_backlog"),
-		processed: valueOf(samples, "watcher_processed_total"),
-		failures: valueOf(samples, "watcher_failures_total"),
+		success: valueOf(samples, "watcher_processed_total", { result: "success" }),
+		failure: valueOf(samples, "watcher_processed_total", { result: "failure" }),
+		unconfirmed: valueOf(samples, "watcher_processed_total", { result: "unconfirmed" }),
 		count: valueOf(samples, "watcher_processing_duration_seconds_count"),
 		state: samples.filter((s) => s.name === "watcher_state" && s.value === 1).map((s) => s.labels.state),
 	}
+	assert.equal(values.count, values.success + values.failure + values.unconfirmed, "each attempt once in the histogram")
+	return values
 }
+
+/** Counter changes between two reads, as [success, failure, unconfirmed, histogram count]. */
+const delta = (before, now) => [now.success - before.success, now.failure - before.failure, now.unconfirmed - before.unconfirmed, now.count - before.count]
 
 function deferred() {
 	let resolve, reject
@@ -62,9 +74,53 @@ function deferred() {
 	return { promise, resolve, reject }
 }
 
+const tick = () => new Promise((resolve) => setImmediate(resolve))
 const stats = (ino) => ({ ino })
+const prismaError = (code) => Object.assign(new Error(code), { code })
 
-test("lifecycle: starting until the current watcher is ready, error when it reports one", async () => {
+/** Runs the queued change for `ino` as the debounce timer would, and returns its one result and the fake calls it made. */
+async function attempt(ino) {
+	const before = await read()
+	const from = fakes.calls.length
+	await fileWatcher.enqueueResolve(String(ino))
+	const now = await read()
+	assert.equal(now.backlog, 0)
+	const changes = delta(before, now)
+	assert.equal(changes[3], 1, "one attempt in the histogram")
+	assert.equal(changes.slice(0, 3).reduce((a, b) => a + b), 1, "one result")
+	return { result: RESULTS[changes.indexOf(1)], calls: fakes.calls.slice(from) }
+}
+
+async function addition(ino, answer) {
+	fakes.answers.createTrack = answer
+	await fileWatcher.onAdd(`/nonexistent-test-library/${ino}.flac`, stats(ino))
+	return attempt(ino)
+}
+
+async function removal(ino, answer) {
+	fakes.answers.prisma = answer
+	fileWatcher.scheduleUnlinkFile({ ino: BigInt(ino), path: `${ino}.flac` })
+	return attempt(ino)
+}
+
+async function move(ino, answer) {
+	fakes.answers.prisma = answer
+	fileWatcher.scheduleUnlinkFile({ ino: BigInt(ino), path: `${ino}.flac` })
+	await fileWatcher.onAdd(`/nonexistent-test-library/moved/${ino}.flac`, stats(ino))
+	return attempt(ino)
+}
+
+/** The rows a removal reads and writes, as the database would answer. */
+function removalAnswers({ file = { trackId: "t1", id: "f1" }, track = { id: "t1", name: "x", albumId: null, artistId: null, userData: null, playlistEntries: [] }, transaction = async () => [] } = {}) {
+	return async (model, method) => {
+		if (model === "file" && method === "delete") return typeof file === "function" ? file() : file
+		if (model === "track" && method === "findUnique") return track
+		if (model === "$transaction") return transaction()
+		return null
+	}
+}
+
+test("lifecycle: starting until the current watcher is ready, error when it reports one, before or after ready", async () => {
 	assert.deepEqual((await read()).state, ["starting"])
 	const [first] = fakes.watchers
 	first.emit("ready")
@@ -72,32 +128,48 @@ test("lifecycle: starting until the current watcher is ready, error when it repo
 	first.emit("error", new Error("EACCES"))
 	assert.deepEqual((await read()).state, ["error"])
 
-	// a restart, as an upload's wake-up signal does
+	// a restart, as an upload's wake-up signal does, clears it
 	const restarted = fileWatcher.init()
 	assert.deepEqual((await read()).state, ["starting"])
-	await new Promise((resolve) => setImmediate(resolve))
+	assert.equal(first.listenerCount("error") + first.listenerCount("ready"), 0, "closing the replaced watcher drops its listeners")
+	await tick()
 	const second = fakes.watchers.at(-1)
 	assert.notEqual(second, first)
-	first.emit("error", new Error("late"))
-	first.emit("ready")
-	assert.deepEqual((await read()).state, ["starting"], "the replaced watcher changes nothing")
+	assert.equal(fileWatcher.watcher, second)
+
+	// an error before ready stays: becoming ready afterwards does not hide it
+	second.emit("error", new Error("EMFILE"))
+	assert.deepEqual((await read()).state, ["error"])
 	second.emit("ready")
 	await restarted
-	assert.deepEqual((await read()).state, ["ready"])
+	assert.deepEqual((await read()).state, ["error"])
 
-	// restarted again before that watcher is ready: its late events change nothing
+	// only the next restart clears it
 	const again = fileWatcher.init()
-	await new Promise((resolve) => setImmediate(resolve))
-	const third = fakes.watchers.at(-1)
-	assert.notEqual(third, second)
-	const fourth = fileWatcher.init()
-	await new Promise((resolve) => setImmediate(resolve))
-	third.emit("ready")
-	third.emit("error", new Error("late"))
-	await again
 	assert.deepEqual((await read()).state, ["starting"])
+	await tick()
 	fakes.watchers.at(-1).emit("ready")
-	await fourth
+	await again
+	assert.deepEqual((await read()).state, ["ready"])
+})
+
+test("overlapping restarts: the watcher replaced before it is ready changes nothing", async () => {
+	// both wait for the same close, then the first opens a watcher that the second replaces at once
+	const first = fileWatcher.init()
+	const second = fileWatcher.init()
+	assert.deepEqual((await read()).state, ["starting"])
+	await tick()
+	const [orphan, current] = fakes.watchers.slice(-2)
+	assert.equal(fileWatcher.watcher, current)
+	assert.ok(orphan.listenerCount("error") > 0, "never closed: only the guard stops its events")
+	orphan.emit("error", new Error("late"))
+	orphan.emit("ready")
+	await first
+	assert.deepEqual((await read()).state, ["starting"])
+	current.emit("ready")
+	await second
+	assert.deepEqual((await read()).state, ["ready"])
+	orphan.emit("error", new Error("later"))
 	assert.deepEqual((await read()).state, ["ready"])
 })
 
@@ -114,72 +186,113 @@ test("pending counts debounced files once per inode; backlog includes the one in
 
 	const adding = deferred()
 	fakes.answers.createTrack = () => adding.promise
+	fakes.answers.prisma = removalAnswers()
 	// what the debounce timer does when it fires
 	const draining = fileWatcher.enqueueResolve("101")
 	let now = await read()
-	assert.deepEqual([now.pending, now.backlog, now.processed - before.processed], [2, 1, 0])
+	assert.deepEqual([now.pending, now.backlog], [2, 1])
+	assert.deepEqual(delta(before, now), [0, 0, 0, 0], "nothing counts before it finishes")
 
 	fileWatcher.enqueueResolve("102")
 	fileWatcher.enqueueResolve("103")
 	now = await read()
-	assert.deepEqual([now.pending, now.backlog, now.processed - before.processed], [0, 3, 0])
+	assert.deepEqual([now.pending, now.backlog], [0, 3])
+	assert.deepEqual(delta(before, now), [0, 0, 0, 0])
 
-	adding.resolve(true)
+	adding.resolve({ id: "track" })
 	await draining
 	now = await read()
 	assert.deepEqual([now.pending, now.backlog], [0, 0])
-	assert.equal(now.processed - before.processed, 3)
-	assert.equal(now.failures - before.failures, 0)
-	assert.equal(now.count - before.count, 3)
+	assert.deepEqual(delta(before, now), [3, 0, 0, 3])
+})
+
+test("additions: a track or true is a success, false or any other return is unconfirmed, a throw is a failure", async () => {
+	const cases = [
+		[{ id: "new-track" }, "success"],
+		[true, "success"],
+		[false, "unconfirmed"],
+		[undefined, "unconfirmed"],
+		[null, "unconfirmed"],
+		[1, "unconfirmed"],
+		["created", "unconfirmed"],
+	]
+	let ino = 200
+	for (const [answer, expected] of cases) {
+		const { result, calls } = await addition(++ino, async () => answer)
+		assert.equal(result, expected, `createTrack returned ${JSON.stringify(answer)}`)
+		assert.deepEqual(calls, ["createTrack"])
+	}
+	const thrown = await addition(++ino, async () => {
+		throw new Error("database unreachable")
+	})
+	assert.deepEqual(thrown, { result: "failure", calls: ["createTrack"] })
+})
+
+test("moves: a saved path is a success, a failed update is a failure", async () => {
+	assert.deepEqual(await move(301, async () => ({ id: "f1" })), { result: "success", calls: ["prisma.file.update"] })
+	const failed = await move(302, async (model, method) => {
+		if (model === "file" && method === "update") throw prismaError("P2025")
+		return null
+	})
+	assert.deepEqual(failed, { result: "failure", calls: ["prisma.file.update"] })
+})
+
+test("removals: success only when the file and its track are gone, a throw at any step is a failure", async () => {
+	assert.deepEqual(await removal(401, removalAnswers()), {
+		result: "success",
+		calls: ["prisma.file.delete", "prisma.track.findUnique", "prisma.track.delete", "prisma.$transaction", "socketServer.emit remove"],
+	})
+	// the file row is deleted but its track is already gone: logged, not confirmed
+	assert.deepEqual(await removal(402, removalAnswers({ track: null })), {
+		result: "unconfirmed",
+		calls: ["prisma.file.delete", "prisma.track.findUnique"],
+	})
+	// a row without a track
+	assert.deepEqual(await removal(403, removalAnswers({ file: { trackId: null, id: "f3" } })), {
+		result: "unconfirmed",
+		calls: ["prisma.file.delete"],
+	})
+	// partial failure: the file row is deleted, then the track's transaction fails
+	assert.deepEqual(await removal(404, removalAnswers({ transaction: async () => { throw new Error("deadlock") } })), {
+		result: "failure",
+		calls: ["prisma.file.delete", "prisma.track.findUnique", "prisma.track.delete", "prisma.$transaction"],
+	})
+	// a file row already gone: Prisma throws P2025, which is not retried
+	assert.deepEqual(await removal(405, removalAnswers({ file: () => { throw prismaError("P2025") } })), {
+		result: "failure",
+		calls: ["prisma.file.delete"],
+	})
+})
+
+test("an entry with neither path is unconfirmed", async () => {
+	fileWatcher.pending.set("501", { ino: "501", timeout: setTimeout(() => {}, 60_000) })
+	assert.deepEqual(await attempt(501), { result: "unconfirmed", calls: [] })
 })
 
 test("a thrown error is one failed attempt and the queue goes on", async () => {
 	const before = await read()
-	fakes.answers.createTrack = async () => {
-		throw new Error("database unreachable")
-	}
-	await fileWatcher.onAdd("/nonexistent-test-library/d.flac", stats(201))
-	await fileWatcher.enqueueResolve("201")
-	let now = await read()
-	assert.equal(now.processed - before.processed, 1)
-	assert.equal(now.failures - before.failures, 1)
-	assert.equal(now.count - before.count, 1)
-	assert.equal(now.backlog, 0)
-
-	// a move whose database update fails, then an addition that works
-	fakes.answers.prisma = async (model, method) => {
-		if (model === "file" && method === "update") throw new Error("P2025")
-		return null
-	}
-	fakes.answers.createTrack = async () => true
-	fileWatcher.scheduleUnlinkFile({ ino: 202n, path: "e.flac" })
-	await fileWatcher.onAdd("/nonexistent-test-library/e-moved.flac", stats(202))
-	await fileWatcher.onAdd("/nonexistent-test-library/f.flac", stats(203))
-	const draining = fileWatcher.enqueueResolve("202")
-	fileWatcher.enqueueResolve("203")
+	const answers = [
+		async () => {
+			throw new Error("database unreachable")
+		},
+		async () => false,
+		async () => ({ id: "track" }),
+	]
+	fakes.answers.createTrack = () => answers.shift()()
+	for (const ino of [601, 602, 603]) await fileWatcher.onAdd(`/nonexistent-test-library/${ino}.flac`, stats(ino))
+	const from = fakes.calls.length
+	const draining = fileWatcher.enqueueResolve("601")
+	fileWatcher.enqueueResolve("602")
+	fileWatcher.enqueueResolve("603")
 	await draining
-	now = await read()
-	assert.equal(now.processed - before.processed, 3)
-	assert.equal(now.failures - before.failures, 2)
-	assert.equal(now.count - before.count, 3)
-})
-
-test("an error handled downstream is a processed attempt, not a failure", async () => {
-	const before = await read()
-	// createTrack logs and returns false for an unreadable or non-music file
-	fakes.answers.createTrack = async () => false
-	await fileWatcher.onAdd("/nonexistent-test-library/notes.txt", stats(301))
-	await fileWatcher.enqueueResolve("301")
-	// removing a file row that has no track only logs
-	fileWatcher.scheduleUnlinkFile({ ino: 302n, path: "g.flac" })
-	await fileWatcher.enqueueResolve("302")
 	const now = await read()
-	assert.equal(now.processed - before.processed, 2)
-	assert.equal(now.failures - before.failures, 0)
+	assert.deepEqual(delta(before, now), [1, 1, 1, 3])
+	assert.equal(now.backlog, 0)
+	assert.deepEqual(fakes.calls.slice(from), ["createTrack", "createTrack", "createTrack"])
 })
 
 test("scrapes only read: no work, no database, no watcher call, no queue change", async () => {
-	await fileWatcher.onAdd("/nonexistent-test-library/h.flac", stats(401))
+	await fileWatcher.onAdd("/nonexistent-test-library/h.flac", stats(701))
 	const calls = fakes.calls.length
 	const pending = [...fileWatcher.pending.keys()]
 	const backlog = fileWatcher.resolveQueue.length
@@ -188,6 +301,6 @@ test("scrapes only read: no work, no database, no watcher call, no queue change"
 	assert.equal(fakes.calls.length, calls)
 	assert.deepEqual([...fileWatcher.pending.keys()], pending)
 	assert.equal(fileWatcher.resolveQueue.length, backlog)
-	clearTimeout(fileWatcher.pending.get("401").timeout)
-	fileWatcher.pending.delete("401")
+	clearTimeout(fileWatcher.pending.get("701").timeout)
+	fileWatcher.pending.delete("701")
 })

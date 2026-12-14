@@ -20,7 +20,7 @@ https://user-images.githubusercontent.com/1325721/212537689-021062ec-f67c-4b37-8
 | `npm run db`    | runs necessary prisma scripts after a change in schema                                                                                                                                            |
 | `npm run spawn` | starts a process in `pm2` after a build (if a process already exists, you should `pm2 delete soft-serve-tunes` before)                                                                            |
 | `npm run wake`  | server cold start is quite long (because we're verifying all files in case anything changed while the server was off) ; this command starts the cold-start process without having to open the app |
-| `npm test`      | runs the tests in `test/` with fakes for the database, the music library and the network (needs Node 23.6 or later)                                                                              |
+| `npm test`      | runs the tests in `test/` with fakes for the database, the music library and the network (Node 20.6 or later)                                                                                    |
 
 ## Watcher metrics
 
@@ -37,13 +37,18 @@ Never route this port publicly. The listener starts in the app's process when th
 | -------------------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `watcher_pending_changes`              | gauge               | changed files waiting out the 3-second debounce, one per inode. A change counts from when its stats (addition) or its database row (removal) have been read.                                |
 | `watcher_backlog`                      | gauge               | changes past the debounce and not finished, including the one being processed (one at a time)                                                                                                   |
-| `watcher_state{state}`                 | gauge, one-hot      | `starting` from (re)initialization until chokidar is ready, then `ready`. `error` once the current watcher has reported an error: it may still be watching. Only a restart, such as an upload's wake-up, clears it. |
-| `watcher_processed_total`              | counter             | finished attempts at a queued change, successful or failed                                                                                                                                      |
-| `watcher_failures_total`               | counter             | attempts that threw, a subset of `watcher_processed_total`                                                                                                                                      |
-| `watcher_processing_duration_seconds`  | histogram           | duration of each attempt, buckets from 0.1 to 300 seconds. Its `_count` equals `watcher_processed_total`.                                                                                        |
+| `watcher_state{state}`                 | gauge, one-hot      | `starting` from (re)initialization until chokidar is ready, then `ready`. `error` once the current watcher has reported an error, before or after it was ready: it may still be watching. Only a restart, such as an upload's wake-up, clears it. Events from a watcher that a restart replaced change nothing. |
+| `watcher_processed_total{result}`      | counter, one series per result | finished attempts at a queued change, each counted once under `result="success"`, `"failure"` or `"unconfirmed"` (see below). All three are always served, from 0.                     |
+| `watcher_processing_duration_seconds`  | histogram           | duration of each attempt, whatever its result, buckets from 0.1 to 300 seconds. Its `_count` equals the sum of the three `watcher_processed_total` series.                                       |
 | `process_start_time_seconds`           | gauge               | when the Node process started, in Unix seconds. The counters start at 0 with it.                                                                                                                |
 
-A failure is counted only when an attempt throws, such as a move or a removal whose database write fails (removals retry first). Many problems are handled further down and end as a processed attempt with no failure: `createTrack` logs and returns when a file is gone, is not a music file, duplicates another file or could not be saved after its retries, and removing a file whose track is missing only logs. The orphan cleanup that follows a drained queue, and the cold start's own removals, are not attempts and are not measured. No label holds a path, a name, an ID or a tag.
+Each attempt has exactly one result, decided where the watcher's queue runs it:
+
+- `success`: the change is confirmed. A move whose new path was saved, a removal that deleted the file and its track, or an addition for which `createTrack` returned the new track, or `true` for a file it already knew or relinked.
+- `failure`: the attempt threw, such as a move or a removal whose database write failed (removals retry first), including a removal whose file row was already gone. The log has the error.
+- `unconfirmed`: the attempt ended without throwing and without confirming the change. `createTrack` returns `false` both for a change it skips on purpose (the file is gone, is not a music file, or duplicates another file) and for a file it could not save after its retries; it logs which, and this metric does not tell them apart. A removal whose track was already gone only logs and is unconfirmed too.
+
+The orphan cleanup that follows a drained queue, and the cold start's own removals, are not attempts and are not measured. No label holds a path, a name, an ID or a tag.
 
 ------
 
