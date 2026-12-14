@@ -21,6 +21,34 @@ https://user-images.githubusercontent.com/1325721/212537689-021062ec-f67c-4b37-8
 | `npm run spawn` | starts a process in `pm2` after a build (if a process already exists, you should `pm2 delete soft-serve-tunes` before)                                                                            |
 | `npm run wake`  | server cold start is quite long (because we're verifying all files in case anything changed while the server was off) ; this command starts the cold-start process without having to open the app |
 
+## Watcher metrics
+
+The existing Next.js server exposes `GET /internal/metrics` in Prometheus
+text format 0.0.4. The route reads the current in-memory values without
+starting the watcher or accessing files or the database. It returns 503
+until the first page view, tRPC call, upload or cold start loads the
+watcher. Responses use `Cache-Control: no-store`.
+
+Hive restricts `/internal/*` at the reverse proxy. Anyone who can reach the
+app port directly can read these metrics. Keep that port private and
+protect the entire prefix because Next.js also accepts
+`/internal/metrics.rsc`.
+
+| Metric | What it measures |
+| --- | --- |
+| `watcher_pending_changes` | Changes in the three-second debounce window, counted once per inode. |
+| `watcher_backlog` | Queued changes after that window, including the item in progress. |
+| `watcher_state{state}` | One of `starting`, `ready` or `error` is 1. An error stays visible until the watcher restarts. |
+| `watcher_processed_total{result}` | Finished attempts by outcome. All three counters start at zero. |
+| `watcher_processing_duration_seconds` | Histogram of all attempts. Its count equals the sum of the outcome counters. |
+| `process_start_time_seconds` | Unix time when this Node process started. |
+
+A confirmed addition, move or removal counts as `success`. A thrown error
+counts as `failure`. An attempt that returns without confirming the change
+counts as `unconfirmed`. This includes skipped files, missing tracks and
+some failed saves. Orphan cleanup and cold-start removals run outside the
+queue. Metrics contain no file names, paths, IDs or tags.
+
 ------
 
 
