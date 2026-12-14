@@ -20,35 +20,34 @@ https://user-images.githubusercontent.com/1325721/212537689-021062ec-f67c-4b37-8
 | `npm run db`    | runs necessary prisma scripts after a change in schema                                                                                                                                            |
 | `npm run spawn` | starts a process in `pm2` after a build (if a process already exists, you should `pm2 delete soft-serve-tunes` before)                                                                            |
 | `npm run wake`  | server cold start is quite long (because we're verifying all files in case anything changed while the server was off) ; this command starts the cold-start process without having to open the app |
-| `npm test`      | runs the tests in `test/` with fakes for the database, the music library and the network (Node 20.6 or later)                                                                                    |
 
 ## Watcher metrics
 
-The file watcher can serve [Prometheus text](https://prometheus.io/docs/instrumenting/exposition_formats/#text-based-format) (format 0.0.4) at `GET /metrics` on a separate, private listener. It is off unless `METRICS_PORT` is set.
+The existing Next.js server exposes `GET /internal/metrics` in Prometheus
+text format 0.0.4. The route reads the current in-memory values without
+starting the watcher or accessing files or the database. It returns 503
+until the first page view, tRPC call, upload or cold start loads the
+watcher. Responses use `Cache-Control: no-store`.
 
-| variable       | value                                                                                                                                                                                       |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `METRICS_PORT` | a whole number from 1 to 65535, other than the app's port (`PORT`, or 3000) and `WEBSOCKET_SERVER_PORT`. Unset or empty: no listener. Any other value: no listener and one line in the log. |
-| `METRICS_HOST` | `127.0.0.1` when unset. `0.0.0.0` only inside a container, with the port published on the host's loopback only (`-p 127.0.0.1:PORT:PORT`). Any other value: no listener.                   |
+Hive restricts `/internal/*` at the reverse proxy. Anyone who can reach the
+app port directly can read these metrics. Keep that port private and
+protect the entire prefix because Next.js also accepts
+`/internal/metrics.rsc`.
 
-Never route this port publicly. The listener starts in the app's process when the watcher is first loaded (the first tRPC call, upload or cold start), once per process, and never keeps the process alive. If it cannot listen, for example because another process holds the port, it logs one line and the app runs on without it. It answers `GET` and `HEAD` on `/metrics` only. A request reads numbers kept in memory and the length of the watcher's queues: it never reads files, queries the database or starts work.
+| Metric | What it measures |
+| --- | --- |
+| `watcher_pending_changes` | Changes in the three-second debounce window, counted once per inode. |
+| `watcher_backlog` | Queued changes after that window, including the item in progress. |
+| `watcher_state{state}` | One of `starting`, `ready` or `error` is 1. An error stays visible until the watcher restarts. |
+| `watcher_processed_total{result}` | Finished attempts by outcome. All three counters start at zero. |
+| `watcher_processing_duration_seconds` | Histogram of all attempts. Its count equals the sum of the outcome counters. |
+| `process_start_time_seconds` | Unix time when this Node process started. |
 
-| metric                                 | type                | meaning                                                                                                                                                                                         |
-| -------------------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `watcher_pending_changes`              | gauge               | changed files waiting out the 3-second debounce, one per inode. A change counts from when its stats (addition) or its database row (removal) have been read.                                |
-| `watcher_backlog`                      | gauge               | changes past the debounce and not finished, including the one being processed (one at a time)                                                                                                   |
-| `watcher_state{state}`                 | gauge, one-hot      | `starting` from (re)initialization until chokidar is ready, then `ready`. `error` once the current watcher has reported an error, before or after it was ready: it may still be watching. Only a restart, such as an upload's wake-up, clears it. Events from a watcher that a restart replaced change nothing. |
-| `watcher_processed_total{result}`      | counter, one series per result | finished attempts at a queued change, each counted once under `result="success"`, `"failure"` or `"unconfirmed"` (see below). All three are always served, from 0.                     |
-| `watcher_processing_duration_seconds`  | histogram           | duration of each attempt, whatever its result, buckets from 0.1 to 300 seconds. Its `_count` equals the sum of the three `watcher_processed_total` series.                                       |
-| `process_start_time_seconds`           | gauge               | when the Node process started, in Unix seconds. The counters start at 0 with it.                                                                                                                |
-
-Each attempt has exactly one result, decided where the watcher's queue runs it:
-
-- `success`: the change is confirmed. A move whose new path was saved, a removal that deleted the file and its track, or an addition for which `createTrack` returned the new track, or `true` for a file it already knew or relinked.
-- `failure`: the attempt threw, such as a move or a removal whose database write failed (removals retry first), including a removal whose file row was already gone. The log has the error.
-- `unconfirmed`: the attempt ended without throwing and without confirming the change. `createTrack` returns `false` both for a change it skips on purpose (the file is gone, is not a music file, or duplicates another file) and for a file it could not save after its retries; it logs which, and this metric does not tell them apart. A removal whose track was already gone only logs and is unconfirmed too.
-
-The orphan cleanup that follows a drained queue, and the cold start's own removals, are not attempts and are not measured. No label holds a path, a name, an ID or a tag.
+A confirmed addition, move or removal counts as `success`. A thrown error
+counts as `failure`. An attempt that returns without confirming the change
+counts as `unconfirmed`. This includes skipped files, missing tracks and
+some failed saves. Orphan cleanup and cold-start removals run outside the
+queue. Metrics contain no file names, paths, IDs or tags.
 
 ------
 

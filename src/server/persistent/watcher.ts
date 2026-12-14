@@ -8,7 +8,7 @@ import { unlink } from "node:fs/promises"
 import log from "utils/logger"
 import retryable from "utils/retryable"
 import { socketServer } from "utils/typedWs/server"
-import { recordAttempt, setWatcherState, startMetricsServer, type WatcherResult } from "server/persistent/metrics"
+import { recordAttempt, serveQueues, setWatcherState, type WatcherResult } from "server/persistent/metrics"
 
 type MapValueType<A> = A extends Map<string, infer V> ? V : never
 
@@ -490,9 +490,7 @@ export const fileWatcher = (globalThis.fileWatcher || new MyWatcher(env.NEXT_PUB
 // @ts-expect-error -- see above
 globalThis.fileWatcher = fileWatcher
 
-// never on the app's port or the WebSocket server's
-const takenPorts = [Number(process.env.PORT ?? 3000), env.WEBSOCKET_SERVER_PORT]
-startMetricsServer(env.METRICS_PORT, env.METRICS_HOST, takenPorts, () => ({
+serveQueues(() => ({
 	pending: fileWatcher.pending.size,
 	backlog: fileWatcher.resolveQueue.length,
 }))
