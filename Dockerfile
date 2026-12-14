@@ -90,6 +90,9 @@ USER node
 # container; which ports of the machine lead to them is decided where the
 # container is started.
 EXPOSE 3000 3001
+# Where Hive scrapes the Prometheus text of src/app/internal/metrics/route.ts:
+# the web port above, then the route's path.
+LABEL dev.sheraff.hive.prometheus=":3000/internal/metrics"
 # Next reads /app/.env by itself. Not `npm start`: npm would sit between the
 # stop signal and Node, and it writes into the home folder.
 CMD ["node", "node_modules/next/dist/bin/next", "start", "--port", "3000"]
