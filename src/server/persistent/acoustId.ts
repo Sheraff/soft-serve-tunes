@@ -169,6 +169,8 @@ type AugmentedResult = Omit<ValidatedResult, "artists">
 
 class AcoustId {
 	static RATE_LIMIT = 350
+	// not longer, because AcoustID keeps learning about new recordings
+	static CACHE_DURATION = 7 * 24 * 60 * 60 * 1000
 
 	#queue: Queue
 	#musicBrainz: MusicBrainz
@@ -206,7 +208,12 @@ class AcoustId {
 	}
 
 	async #fetch(body: `?${string}`) {
-		const stored = await prisma.acoustidStorage.findFirst({ where: { search: body } })
+		const stored = await prisma.acoustidStorage.findFirst({
+			where: {
+				search: body,
+				updatedAt: { gt: new Date(Date.now() - AcoustId.CACHE_DURATION) },
+			},
+		})
 		if (stored) {
 			try {
 				const data = JSON.parse(stored.result) as z.infer<typeof acoustiIdLookupSchema>
@@ -246,21 +253,25 @@ class AcoustId {
 			throw new Error(parsed.error.message)
 		}
 
-		if (stored) {
-			prisma.acoustidStorage.update({
+		const storing = stored
+			? prisma.acoustidStorage.update({
 				where: { id: stored.id },
 				data: {
 					result: JSON.stringify(json),
+					updatedAt: new Date(),
 				},
 			})
-		} else {
-			prisma.acoustidStorage.create({
+			: prisma.acoustidStorage.create({
 				data: {
 					search: body,
 					result: JSON.stringify(json),
 				}
 			})
-		}
+		// no need to wait for it, but prisma only runs a query once `await`, `then` or `catch` is used on it
+		storing.catch((e) => {
+			log("error", "error", "acoustid", "could not store result")
+			console.error(e)
+		})
 
 		return parsed
 	}
