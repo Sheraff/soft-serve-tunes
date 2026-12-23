@@ -253,29 +253,25 @@ class AcoustId {
 			throw new Error(parsed.error.message)
 		}
 
-		try {
-			// prisma only runs a query once it is awaited
-			if (stored) {
-				await prisma.acoustidStorage.update({
-					where: { id: stored.id },
-					data: {
-						result: JSON.stringify(json),
-						updatedAt: new Date(),
-					},
-				})
-			} else {
-				await prisma.acoustidStorage.create({
-					data: {
-						search: body,
-						result: JSON.stringify(json),
-					}
-				})
-			}
-		} catch (e) {
-			// throwing would make callers retry, and ask AcoustID again
+		const storing = stored
+			? prisma.acoustidStorage.update({
+				where: { id: stored.id },
+				data: {
+					result: JSON.stringify(json),
+					updatedAt: new Date(),
+				},
+			})
+			: prisma.acoustidStorage.create({
+				data: {
+					search: body,
+					result: JSON.stringify(json),
+				}
+			})
+		// no need to wait for it, but prisma only runs a query once `await`, `then` or `catch` is used on it
+		storing.catch((e) => {
 			log("error", "error", "acoustid", "could not store result")
 			console.error(e)
-		}
+		})
 
 		return parsed
 	}
