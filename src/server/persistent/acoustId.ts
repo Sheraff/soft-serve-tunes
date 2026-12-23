@@ -21,7 +21,12 @@ import { prisma } from "server/db/client"
 
 const modulePath = dirname(new URL(import.meta.url).pathname)
 const origin = process.cwd()
-const fpcalc = join(relative(origin, modulePath), "bin", "fpcalc", `fpcalc-${process.platform}-${process.arch}`)
+const binFolder = join(relative(origin, modulePath), "bin", "fpcalc")
+const originalFpcalc = join(binFolder, `fpcalc-${process.platform}-${process.arch}`)
+// bloodprint is a faster fpcalc, only built for linux
+const fpcalc = process.platform === "linux"
+	? join(binFolder, `bloodprint-${process.platform}-${process.arch}`)
+	: originalFpcalc
 
 type FPcalcResult = {
 	fingerprint: string
@@ -36,7 +41,10 @@ function execFPcalc(file: string, retry?: number): Promise<FPcalcResult> {
 			args.push("-length", `${120 - retry * 10}`) // default length is 120 seconds
 		}
 		// https://github.com/acoustid/chromaprint/blob/master/src/cmd/fpcalc.cpp
-		const cmd = spawn(join(process.cwd(), fpcalc), args)
+		const cmd = spawn(join(process.cwd(), fpcalc), args, {
+			// bloodprint hands the formats it can't decode (opus, alac, ...) to the original
+			env: { ...process.env, FPCALC_FALLBACK: join(process.cwd(), originalFpcalc) },
+		})
 
 		let accuData = ""
 		cmd.stdout.on("data", (data) => {
