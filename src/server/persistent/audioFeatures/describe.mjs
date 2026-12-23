@@ -1,6 +1,8 @@
 // @ts-check
-import { spawn } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
+import { createReadStream } from "node:fs"
 import { join } from "node:path"
+import { promisify } from "node:util"
 import { BANDS, SAMPLE_RATE, melSpectrogram } from "./spectrogram.mjs"
 
 // onnxruntime sends usage data to Microsoft, unless this is set before it loads
@@ -32,11 +34,35 @@ const EDGE_PATCHES = 4
 
 const INT_16 = 32768
 
+/** The problem is the file itself, any other error could happen with all files */
+export class UnreadableFile extends Error { }
+
+/** Fails if ffmpeg is missing or cannot start */
+export async function checkDecoder() {
+	await promisify(execFile)("ffmpeg", ["-version"])
+}
+
 /**
  * @param {string} path
  * @returns {Promise<Float32Array>} mono samples at SAMPLE_RATE
  */
-function decode(path) {
+export async function decode(path) {
+	const { bytes, errors } = await runDecoder(path)
+	const samples = new Float32Array(bytes.length >> 1)
+	if (samples.length < MIN_SECONDS * SAMPLE_RATE) {
+		// throws if the disk is the problem
+		for await (const _ of createReadStream(path));
+		throw new UnreadableFile(`only ${(samples.length / SAMPLE_RATE).toFixed(1)}s of audio could be read. ${errors.slice(0, 300)}`.trim())
+	}
+	for (let i = 0; i < samples.length; i++) samples[i] = bytes.readInt16LE(i * 2) / INT_16
+	return samples
+}
+
+/**
+ * @param {string} path
+ * @returns {Promise<{ bytes: Buffer, errors: string }>}
+ */
+function runDecoder(path) {
 	return new Promise((resolve, reject) => {
 		const ffmpeg = spawn("ffmpeg", [
 			"-nostdin", "-v", "error",
@@ -53,16 +79,11 @@ function decode(path) {
 			if (errors.length < 1000) errors += chunk
 		})
 		ffmpeg.on("error", reject)
-		ffmpeg.on("close", () => {
-			// damaged files give errors, but often also most of their audio
-			const bytes = Buffer.concat(chunks)
-			const samples = new Float32Array(bytes.length >> 1)
-			if (samples.length < MIN_SECONDS * SAMPLE_RATE) {
-				reject(new Error(`only ${(samples.length / SAMPLE_RATE).toFixed(1)}s of audio could be read. ${errors.slice(0, 300)}`.trim()))
-				return
-			}
-			for (let i = 0; i < samples.length; i++) samples[i] = bytes.readInt16LE(i * 2) / INT_16
-			resolve(samples)
+		ffmpeg.on("close", (_, signal) => {
+			// for example when the system has no memory left
+			if (signal) reject(new Error(`ffmpeg was stopped by ${signal}`))
+			// an exit code is fine: damaged files give errors, but often also most of their audio
+			else resolve({ bytes: Buffer.concat(chunks), errors })
 		})
 	})
 }

@@ -1,11 +1,14 @@
 import { type ChildProcess, fork } from "node:child_process"
-import { existsSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { createReadStream, existsSync } from "node:fs"
 import { join, resolve as resolvePath } from "node:path"
+import { Prisma } from "@prisma/client"
 import { env } from "env/server.mjs"
 import { prisma } from "server/db/client"
 import { TRACK_TRAITS, type TrackFeatureValues } from "server/db/trackTraits"
 import log from "utils/logger"
 import retryable from "utils/retryable"
+import { socketServer } from "utils/typedWs/server"
 
 /*
  * Measures how tracks sound (danceability, energy...) from their files, and
@@ -18,12 +21,6 @@ import retryable from "utils/retryable"
  * the requests of the app.
  */
 
-/**
- * Version of the model. Increase it when the files in the model folder change:
- * tracks measured (or failed) with an older version are then measured again.
- */
-export const MODEL_VERSION = 1
-
 /** Like fpcalc, the worker is not bundled: it is started from its source file. */
 const WORKER_PATH = join(process.cwd(), "src", "server", "persistent", "audioFeatures", "worker.mjs")
 
@@ -31,14 +28,39 @@ const MODEL_FOLDER = resolvePath(process.cwd(), env.AUDIO_FEATURES_MODEL_FOLDER)
 const MODEL_FILES = ["encoder.onnx", "edges.onnx", "head.json", "head.bin"]
 
 const TRACK_TIMEOUT = 5 * 60_000
+/** How long to wait for other tracks before stopping the worker, and telling the clients about the new values */
 const IDLE_TIMEOUT = 30_000
-/** Give up until the next start or added track when the worker itself is broken (e.g. model files are missing) */
-const MAX_CONSECUTIVE_CRASHES = 3
+/** For problems that don't come from the track itself */
+const MAX_ATTEMPTS = 3
+/** After this many problems in a row, the other tracks would not work either (no ffmpeg, damaged model, no memory...) */
+const MAX_CONSECUTIVE_PROBLEMS = 3
+
+/**
+ * Spotify was asked about the closest match it had, which can be another
+ * recording. Lengths that differ more than this tell that it was. The model
+ * is not trained on these tracks either.
+ */
+const MAX_SECONDS_FROM_SPOTIFY = 15
 
 export type WorkerRequest = { path: string }
-export type WorkerResponse = { features: TrackFeatureValues } | { error: string }
+export type WorkerResponse =
+	| { features: TrackFeatureValues }
+	/** there is no audio to measure in this file, trying again is useless */
+	| { unreadable: string }
+	/** anything else, which says nothing about the file */
+	| { error: string }
 
-class WorkerCrash extends Error { }
+/**
+ * Identifies the content of the model files. It is saved with what the model
+ * measured: when the files change, tracks are measured again.
+ */
+async function readModelVersion() {
+	const hash = createHash("sha256")
+	for (const file of MODEL_FILES) {
+		for await (const chunk of createReadStream(join(MODEL_FOLDER, file), { highWaterMark: 1024 * 1024 })) hash.update(chunk)
+	}
+	return hash.digest("hex").slice(0, 16)
+}
 
 class AudioFeatures {
 	#pending = new Set<string>()
@@ -46,6 +68,11 @@ class AudioFeatures {
 	#worker: ChildProcess | null = null
 	#idleTimeout: NodeJS.Timeout | null = null
 	#backfill: Promise<void> | null = null
+	#model: string | null = null
+	/** whether tracks were left out because of a problem that might be gone */
+	#gaveUp = false
+	/** whether values changed since the clients were told */
+	#hasNews = false
 
 	constructor() {
 		process.once("exit", () => this.#worker?.kill())
@@ -54,7 +81,8 @@ class AudioFeatures {
 	/** Measure a track, unless it already has up-to-date values. */
 	enqueue(trackId: string) {
 		this.#pending.add(trackId)
-		this.#run()
+		if (this.#gaveUp) this.backfill()
+		else this.#run()
 	}
 
 	/** Find every track without up-to-date values, and measure those that Spotify's old values don't cover. */
@@ -74,12 +102,14 @@ class AudioFeatures {
 		// Spotify answered with 0 everywhere for tracks it could not analyse
 		const copied = await prisma.$executeRaw`
 			INSERT INTO public."TrackFeatures" (
-				"trackId", source, version, danceability, energy, speechiness, acousticness, instrumentalness, liveness, valence
+				"trackId", source, danceability, energy, speechiness, acousticness, instrumentalness, liveness, valence
 			)
 			SELECT
-				"trackId", 'spotify', 0, danceability, energy, speechiness, acousticness, instrumentalness, liveness, valence
-			FROM public."SpotifyTrack"
-			WHERE danceability > 0
+				spotify."trackId", 'spotify', danceability, energy, speechiness, acousticness, instrumentalness, liveness, valence
+			FROM public."SpotifyTrack" spotify
+			INNER JOIN public."File" files ON files."trackId" = spotify."trackId"
+			WHERE ABS(files.duration - spotify."durationMs" / 1000.0) <= ${Prisma.raw(String(MAX_SECONDS_FROM_SPOTIFY))}
+				AND danceability > 0
 				AND energy IS NOT NULL
 				AND speechiness IS NOT NULL
 				AND acousticness IS NOT NULL
@@ -88,18 +118,25 @@ class AudioFeatures {
 				AND valence IS NOT NULL
 			ON CONFLICT ("trackId") DO NOTHING
 		`
-		if (copied) log("event", "event", "features", `copied Spotify's audio features of ${copied} tracks`)
+		if (copied) {
+			log("event", "event", "features", `copied Spotify's audio features of ${copied} tracks`)
+			this.#hasNews = true
+			this.#notify()
+		}
+		const model = await this.#getModel()
+		if (!model) return
 		const missing = await prisma.track.findMany({
 			where: {
 				file: { isNot: null },
 				OR: [
 					{ features: { is: null } },
-					{ features: { is: { source: { not: "spotify" }, version: { lt: MODEL_VERSION } } } },
+					{ features: { is: { source: { not: "spotify" }, OR: [{ model: null }, { model: { not: model } }] } } },
 				],
 			},
 			orderBy: { createdAt: "desc" },
 			select: { id: true },
 		})
+		this.#gaveUp = false
 		if (missing.length) log("info", "queue", "features", `${missing.length} tracks to measure`)
 		missing.forEach(({ id }) => this.#pending.add(id))
 		this.#run()
@@ -107,64 +144,86 @@ class AudioFeatures {
 
 	async #run() {
 		if (this.#running || !this.#pending.size) return
-		const missingFile = MODEL_FILES.find(file => !existsSync(join(MODEL_FOLDER, file)))
-		if (missingFile) {
-			log("warn", "warn", "features", `${missingFile} is missing from ${MODEL_FOLDER}, ${this.#pending.size} tracks will not be measured`)
-			this.#pending.clear()
-			return
-		}
 		this.#running = true
 		this.#cancelIdle()
-		let crashes = 0
+		try {
+			const model = await this.#getModel()
+			if (model) await this.#measurePending(model)
+			else this.#pending.clear()
+		} catch (e) {
+			log("error", "error", "features", "could not measure tracks")
+			console.error(e)
+			this.#gaveUp = true
+		} finally {
+			this.#running = false
+			this.#idleTimeout = setTimeout(() => {
+				this.#stopWorker()
+				this.#notify()
+			}, IDLE_TIMEOUT)
+			this.#idleTimeout.unref()
+		}
+	}
+
+	async #measurePending(model: string) {
+		const attempts = new Map<string, number>()
+		let problems = 0
 		let measured = 0
 		// a Set iterates in insertion order, and also over what is added during the loop
 		for (const trackId of this.#pending) {
 			this.#pending.delete(trackId)
 			try {
-				if (await this.#measure(trackId)) measured++
-				crashes = 0
+				const result = await this.#measure(trackId, model)
+				if (result === "skipped") continue
+				if (result === "measured") measured++
+				this.#hasNews = true
+				problems = 0
 			} catch (e) {
 				log("error", "error", "features", `could not measure track ${trackId}`)
 				console.error(e)
-				if (e instanceof WorkerCrash && ++crashes >= MAX_CONSECUTIVE_CRASHES) {
-					log("error", "error", "features", `giving up on ${this.#pending.size} other tracks, the worker keeps crashing`)
+				// start again with a new worker, this one might be in a bad state
+				this.#stopWorker()
+				const attempt = (attempts.get(trackId) ?? 0) + 1
+				attempts.set(trackId, attempt)
+				if (attempt < MAX_ATTEMPTS) this.#pending.add(trackId)
+				if (++problems >= MAX_CONSECUTIVE_PROBLEMS) {
+					log("error", "error", "features", `giving up on ${this.#pending.size} tracks until the next start or added track, ${problems} problems in a row`)
 					this.#pending.clear()
+					this.#gaveUp = true
 				}
 			}
 		}
-		this.#running = false
 		if (measured) log("ready", "ready", "features", `measured ${measured} tracks`)
-		this.#idleTimeout = setTimeout(() => this.#stopWorker(), IDLE_TIMEOUT)
-		this.#idleTimeout.unref()
 	}
 
-	async #measure(trackId: string) {
+	/** Throws when something else than the file prevented the measure: nothing is saved, so that it can be tried again. */
+	async #measure(trackId: string, model: string) {
 		const track = await retryable(() => prisma.track.findUnique({
 			where: { id: trackId },
 			select: {
-				name: true,
 				file: { select: { path: true } },
-				features: { select: { source: true, version: true } },
+				features: { select: { source: true, model: true } },
 			},
 		}))
 		// the track might have been removed, or measured, while it was waiting
-		if (!track?.file) return false
-		if (track.features && (track.features.source === "spotify" || track.features.version >= MODEL_VERSION)) return false
+		if (!track?.file) return "skipped"
+		if (track.features && (track.features.source === "spotify" || track.features.model === model)) return "skipped"
 
 		const path = join(env.NEXT_PUBLIC_MUSIC_LIBRARY_FOLDER, track.file.path)
-		// probably being moved: don't save it as a failure, the next backfill will find it again
-		if (!existsSync(path)) return false
+		// probably being moved: the next backfill will find it again
+		if (!existsSync(path)) return "skipped"
 		const response = await this.#ask({ path })
-		if ("error" in response) {
-			log("warn", "warn", "features", `could not measure ${track.file.path}: ${response.error}`)
+		if ("error" in response) throw new Error(`${track.file.path}: ${response.error}`)
+		const isMeasured = "features" in response
+		if (!isMeasured) {
+			log("warn", "warn", "features", `could not read ${track.file.path}: ${response.unreadable}`)
 		}
-		const values = "features" in response
+		const values = isMeasured
 			? response.features
 			: Object.fromEntries(TRACK_TRAITS.map(trait => [trait, null]))
 		const data = {
 			...values,
-			source: "features" in response ? "audio" : "failed",
-			version: MODEL_VERSION,
+			source: isMeasured ? "audio" : "failed",
+			model,
 			computedAt: new Date(),
 		}
 		await retryable(async () => {
@@ -173,7 +232,24 @@ class AudioFeatures {
 			if (count || !(await prisma.track.count({ where: { id: trackId } }))) return
 			await prisma.trackFeatures.create({ data: { ...data, trackId } })
 		})
-		return "features" in response
+		return isMeasured ? "measured" : "unreadable"
+	}
+
+	/** Version of the model, or null when it is not installed. Read once: restart the app after changing the files. */
+	async #getModel() {
+		const missingFile = MODEL_FILES.find(file => !existsSync(join(MODEL_FOLDER, file)))
+		if (missingFile) {
+			log("warn", "warn", "features", `${missingFile} is missing from ${MODEL_FOLDER}, tracks will not be measured`)
+			return null
+		}
+		return this.#model ||= await readModelVersion()
+	}
+
+	/** Suggestions are cached by the clients, and depend on the values of all tracks. */
+	#notify() {
+		if (!this.#hasNews) return
+		this.#hasNews = false
+		socketServer.emit("metrics", { type: "features" })
 	}
 
 	#ask(request: WorkerRequest) {
@@ -191,16 +267,14 @@ class AudioFeatures {
 			}
 			const onExit = (code: number | null, signal: string | null) => {
 				stop()
-				reject(new WorkerCrash(`audio features worker stopped (${signal ?? code}) while measuring ${request.path}`))
+				reject(new Error(`audio features worker stopped (${signal ?? code}) while measuring ${request.path}`))
 			}
 			const onError = (cause: Error) => {
 				stop()
-				this.#stopWorker()
-				reject(new WorkerCrash("audio features worker failed", { cause }))
+				reject(new Error("audio features worker failed", { cause }))
 			}
 			const timeout = setTimeout(() => {
 				stop()
-				this.#stopWorker()
 				resolve({ error: `took more than ${TRACK_TIMEOUT / 1000}s` })
 			}, TRACK_TIMEOUT)
 			worker.on("message", onMessage)

@@ -59,7 +59,8 @@ anymore. Now the server measures them from the audio files, on the same scales.
 
 They are in the `TrackFeatures` table. Its `source` column says where the
 values come from: `spotify` (copied from `SpotifyTrack`), `audio` (measured
-by us) or `failed` (the file could not be read).
+by us) or `failed` (there is no audio to measure in the file). Spotify's values
+are not used when its recording is over 15 seconds longer or shorter than the file.
 
 - New tracks are measured when they are added. The others are after a cold
   start, along with the copy of Spotify's old values.
@@ -69,6 +70,9 @@ by us) or `failed` (the file could not be read).
 - It needs `ffmpeg`, and a model in the folder that
   `AUDIO_FEATURES_MODEL_FOLDER` names (`model/audio-features` by default).
   Without the model the app works, but new tracks are not measured.
+- When something else than the file is the problem (no `ffmpeg`, no memory...),
+  nothing is saved. It is tried 3 times, and again at the next start or when
+  another track is added.
 
 The model is made of 4 files, which are not in this repository. `encoder.onnx`
 and `edges.onnx` turn audio into numbers that describe it. They come from
@@ -76,8 +80,10 @@ and `edges.onnx` turn audio into numbers that describe it. They come from
 for non-commercial use only. `head.json` and `head.bin` turn these numbers into our 7 measurements,
 and are trained on the tracks of the library that Spotify had measured. The
 scripts and data that made them are kept privately with the model, and are not
-needed to run the app. After a change in the model, increase `MODEL_VERSION` to
-measure tracks again.
+needed to run the app. The `model` column has a hash of these files: after
+changing them, restart the app and it measures tracks again.
+
+`npm test` checks this part of the app. It needs `ffmpeg`, and the model for one of the tests.
 
 ------
 

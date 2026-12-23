@@ -16,6 +16,7 @@
     "start": "UV_THREADPOOL_SIZE=2 NODE_OPTIONS=\"--max_old_space_size=4096 --dns-result-order=ipv4first\" next start",
     "lint": "next lint --fix",
     "check": "tsc --noEmit",
+    "test": "node --test test/*.test.mjs",
     "postinstall": "prisma generate",
     "db": "prisma format && prisma generate && prisma db push",
     "format": "prisma format",

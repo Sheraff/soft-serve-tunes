@@ -71,10 +71,10 @@ model TrackFeatures {
   track      Track    @relation(fields: [trackId], references: [id], onDelete: Cascade)
   /// "spotify": copied from SpotifyTrack, from when Spotify still gave them
   /// "audio": measured from the file by our own model
-  /// "failed": the file could not be measured, all values are null
+  /// "failed": there is no audio to measure in the file, all values are null
   source     String
-  /// Version of our model, 0 for "spotify". Older versions are measured again.
-  version    Int      @default(0)
+  /// Hash of the files of our model, null for "spotify". Measured again when it changes.
+  model      String?
   computedAt DateTime @default(now())
 
   danceability     Float?

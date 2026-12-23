@@ -27,6 +27,7 @@ core
 .git
 .github
 .vscode
+test
 .DS_Store
 favicon.ai
 favicon.png

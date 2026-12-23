@@ -1,0 +1,129 @@
+// @ts-check
+import assert from "node:assert/strict"
+import { execFileSync, fork } from "node:child_process"
+import { once } from "node:events"
+import { existsSync } from "node:fs"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { after, before, test } from "node:test"
+import { UnreadableFile, checkDecoder, decode } from "../src/server/persistent/audioFeatures/describe.mjs"
+import { loadHead } from "../src/server/persistent/audioFeatures/head.mjs"
+import { BANDS, SAMPLE_RATE, melSpectrogram } from "../src/server/persistent/audioFeatures/spectrogram.mjs"
+
+/*
+ * Run with `npm test`. Needs ffmpeg. The last test also needs the model, and is skipped without it.
+ */
+
+const WORKER = new URL("../src/server/persistent/audioFeatures/worker.mjs", import.meta.url)
+const MODEL_FOLDER = process.env.AUDIO_FEATURES_MODEL_FOLDER || "model/audio-features"
+
+/** @type {string} */
+let folder
+/** @type {string} */
+let music
+/** @type {string} */
+let text
+
+before(async () => {
+	folder = await mkdtemp(join(tmpdir(), "audio-features-"))
+	music = join(folder, "music.flac")
+	text = join(folder, "text.mp3")
+	// a chord that pulses twice per second
+	execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "aevalsrc='(sin(2*PI*220*t)+sin(2*PI*277*t)+sin(2*PI*330*t))/4*exp(-6*mod(t,0.5))':s=16000:d=40", music])
+	await writeFile(text, "this is not music")
+})
+
+after(() => rm(folder, { recursive: true, force: true }))
+
+/** @param {() => Promise<unknown>} callback */
+async function withoutFfmpeg(callback) {
+	const { PATH } = process.env
+	process.env.PATH = folder
+	try {
+		await callback()
+	} finally {
+		process.env.PATH = PATH
+	}
+}
+
+test("the spectrogram stays the one that the model was trained with", () => {
+	// Values for this tone from when the code gave the same as Essentia (within 0.0006) on real tracks.
+	// If they have to change, the model has to be trained again.
+	const EXPECTED = { frames: 61, loudestBand: 31, around: [0.17356, 5.44639, 6.05739, 5.667, 4.54259] }
+	// 1s at 1 kHz
+	const tone = Float32Array.from({ length: SAMPLE_RATE }, (_, i) => 0.5 * Math.sin(2 * Math.PI * 1000 * i / SAMPLE_RATE))
+	const mel = melSpectrogram(tone)
+	const middle = Math.floor(mel.length / BANDS / 2)
+	const frame = Array.from(mel.subarray(middle * BANDS, (middle + 1) * BANDS))
+	assert.equal(mel.length / BANDS, EXPECTED.frames)
+	assert.equal(frame.indexOf(Math.max(...frame)), EXPECTED.loudestBand)
+	EXPECTED.around.forEach((value, i) => {
+		const band = EXPECTED.loudestBand - 2 + i
+		assert.ok(Math.abs(frame[band] - value) < 1e-3, `band ${band}: ${frame[band]} instead of ${value}`)
+	})
+	assert.ok(melSpectrogram(new Float32Array(SAMPLE_RATE)).every(value => value === 0), "silence is 0")
+})
+
+test("the head mixes the features of known tracks, then follows the curve", async () => {
+	const numbers = [
+		0, 0, // means
+		1, 1, // scales
+		10, 10, // limits
+		1, 0, 0, 1, // projection
+		0, 0, 3, 0, // 2 known tracks
+		0.5, -0.5, // their weights
+		0.5, // average
+		0, 0.5, 1, // curve, from
+		0, 0.2, 1, // curve, to
+	]
+	await writeFile(join(folder, "head.bin"), new Uint8Array(Float32Array.from(numbers).buffer))
+	const sizes = { features: ["energy"], inputs: 2, dimensions: 2, examples: 2, gamma: 1, curvePoints: 3 }
+	await writeFile(join(folder, "head.json"), JSON.stringify(sizes))
+	const head = await loadHead(folder)
+	const near = (/** @type {number} */ a, /** @type {number} */ b) => assert.ok(Math.abs(a - b) < 1e-3, `${a} instead of ${b}`)
+	near(head(Float32Array.of(0, 0)).energy, 1)
+	near(head(Float32Array.of(3, 0)).energy, 0)
+	near(head(Float32Array.of(1.5, 0)).energy, 0.2)
+	assert.throws(() => head(Float32Array.of(0)), /expects 2 numbers/)
+	assert.throws(() => head(Float32Array.of(NaN, 0)), /invalid numbers/)
+
+	await writeFile(join(folder, "head.json"), JSON.stringify({ ...sizes, examples: 1 }))
+	await assert.rejects(loadHead(folder), /head.json needs/)
+})
+
+test("only the file is blamed for what comes from the file", async () => {
+	assert.equal((await decode(music)).length, 40 * SAMPLE_RATE)
+	await assert.rejects(decode(text), UnreadableFile)
+	const isNotTheFile = (/** @type {unknown} */ e) => e instanceof Error && !(e instanceof UnreadableFile)
+	await assert.rejects(decode(join(folder, "missing.mp3")), isNotTheFile)
+	await withoutFfmpeg(async () => {
+		await assert.rejects(decode(music), isNotTheFile)
+		await assert.rejects(decode(text), isNotTheFile)
+		await assert.rejects(checkDecoder())
+	})
+})
+
+const needsModel = { skip: !existsSync(join(MODEL_FOLDER, "head.bin")) && `no model in ${MODEL_FOLDER}` }
+
+test("the worker measures music, and reports files without any", needsModel, async () => {
+	const { features } = JSON.parse(await readFile(join(MODEL_FOLDER, "head.json"), "utf8"))
+	const worker = fork(WORKER, [MODEL_FOLDER])
+	try {
+		worker.send({ path: music })
+		const [measured] = await once(worker, "message")
+		assert.deepEqual(Object.keys(measured.features), features)
+		for (const value of Object.values(measured.features)) assert.ok(value >= 0 && value <= 1, `${value} is not between 0 and 1`)
+		assert.ok(measured.features.instrumentalness > 0.5, "nobody sings in this file")
+		assert.ok(measured.features.speechiness < 0.2, "nobody speaks in this file")
+		worker.send({ path: text })
+		const [failed] = await once(worker, "message")
+		assert.match(failed.unreadable, /only 0.0s of audio/)
+	} finally {
+		worker.kill()
+	}
+	await withoutFfmpeg(async () => {
+		const [code] = await once(fork(WORKER, [MODEL_FOLDER], { stdio: "ignore" }), "exit")
+		assert.notEqual(code, 0, "the worker does not start without ffmpeg")
+	})
+})
