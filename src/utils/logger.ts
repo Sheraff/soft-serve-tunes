@@ -60,9 +60,11 @@ export default function log(...args: [string] | [Entity, string] | [Levels, Cate
 }
 
 function cleanString(string: string) {
-	const clean1 = string
+	let clean1 = string
 		.replaceAll(env.LAST_FM_API_KEY, "[[LAST_FM_API_KEY]]")
 		.replaceAll(env.ACOUST_ID_API_KEY, "[[ACOUST_ID_API_KEY]]")
+	if (env.ACOUST_ID_USER_KEY)
+		clean1 = clean1.replaceAll(env.ACOUST_ID_USER_KEY, "[[ACOUST_ID_USER_KEY]]")
 	if (!env.AUDIO_DB_API_KEY)
 		return clean1
 	return clean1

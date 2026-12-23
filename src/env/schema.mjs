@@ -19,6 +19,7 @@ export const serverSchema = z.object({
   GITHUB_CLIENT_ID: z.string(),
   GITHUB_CLIENT_SECRET: z.string(),
   ACOUST_ID_API_KEY: z.string(),
+  ACOUST_ID_USER_KEY: z.string().optional(),
   MUSIC_BRAINZ_USER_AGENT: z.string(),
   WEBSOCKET_SERVER_PORT: z.string().transform(Number),
   DAYS_BETWEEN_REFETCH: z.string().transform(days => 1000 * 60 * 60 * 24 * Number(days)),
