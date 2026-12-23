@@ -11,7 +11,7 @@ import { join } from "node:path"
  * first projected on fewer dimensions.
  *
  * head.json has the sizes, and head.bin the numbers, all float32, in the order
- * in which they are read below. scripts/audio-features/train.py writes both.
+ * in which they are read below.
  */
 
 /**

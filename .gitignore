@@ -10,7 +10,6 @@
 
 # model of the audio features, not ours to publish
 /model/
-__pycache__
 
 # database
 /prisma/*.sqlite

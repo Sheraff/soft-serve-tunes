@@ -74,11 +74,10 @@ The model is made of 4 files, which are not in this repository. `encoder.onnx`
 and `edges.onnx` turn audio into numbers that describe it. They come from
 [Essentia's MAEST and Discogs-EffNet](https://essentia.upf.edu/models.html),
 for non-commercial use only. `head.json` and `head.bin` turn these numbers into our 7 measurements,
-and are trained on the tracks of the library that Spotify had measured. Back
-these files up. To make them again, see the start of each script in
-`scripts/audio-features`: `build_encoder.py`, `describe.mjs` then `train.py`.
-`export.sql` makes the `tracks.csv` that the last two need. After a change in
-the model, increase `MODEL_VERSION` to measure tracks again.
+and are trained on the tracks of the library that Spotify had measured. The
+scripts and data that made them are kept privately with the model, and are not
+needed to run the app. After a change in the model, increase `MODEL_VERSION` to
+measure tracks again.
 
 ------
 
