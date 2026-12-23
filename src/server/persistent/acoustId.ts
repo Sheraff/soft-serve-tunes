@@ -91,6 +91,7 @@ ERROR_INVALID_MUSICBRAINZ_ACCESS_TOKEN = 15
 ERROR_INSECURE_REQUEST = 16
 ERROR_UNKNOWN_APPLICATION = 17
 ERROR_FINGERPRINT_NOT_FOUND = 18
+ERROR_USER_KEY_REQUIRED = 21 (https://acoustid.org/webservice)
 */
 const acoustiIdLookupError = z.object({
 	status: z.literal("error"),
@@ -99,6 +100,13 @@ const acoustiIdLookupError = z.object({
 		message: z.string(),
 	}),
 })
+
+/** The user key is missing or wrong: retrying can't help until the server's config is fixed. */
+class UserKeyError extends Error { }
+
+function isUserKeyError(code: number) {
+	return code === 6 || code === 21
+}
 
 const acoustiIdArtistSchema = z.object({
 	id: z.string(),
@@ -165,7 +173,15 @@ class AcoustId {
 	async identify(absolutePath: string, metadata: Pick<IAudioMetadata, "common" | "format">, retry?: number): Promise<AugmentedResult | null> {
 		log("info", "fetch", "acoustid", `${metadata.common.title} (${absolutePath})`)
 		const fingerprint = await this.#fingerprintFile(absolutePath, retry)
-		const data = await this.#identifyFingerprint(fingerprint)
+		let data: z.infer<typeof acoustiIdLookupSchema>
+		try {
+			data = await this.#identifyFingerprint(fingerprint)
+		} catch (e) {
+			if (!(e instanceof UserKeyError)) throw e
+			// callers retry when this throws, `null` makes them carry on without a match
+			log("error", "error", "acoustid", `lookup refused, check ACOUST_ID_USER_KEY: ${e.message}`)
+			return null
+		}
 		const sorted = await this.#pick(data.results, metadata)
 		if (!sorted?.[0]) {
 			return null
@@ -193,21 +209,31 @@ class AcoustId {
 				console.error(e)
 			}
 		}
-		const data = await this.#queue.push(() => fetch(`https://api.acoustid.org/v2/lookup${body}`))
+		const data = await this.#queue.push(() => fetch(`https://api.acoustid.org/v2/lookup${body}`, {
+			// sent as a header because `body` is stored in the database as the cache key
+			headers: env.ACOUST_ID_USER_KEY ? { "Acoustid-User-Key": env.ACOUST_ID_USER_KEY } : undefined,
+		}))
 		if (data.status !== 200) {
-			await data.body?.cancel()
 			if (data.status === 429) {
+				await data.body?.cancel()
 				// Too many requests, back-off for a second
 				this.#queue.delay(1_000)
 			} else if (data.status === 504 || data.status === 500) {
+				await data.body?.cancel()
 				// Gateway timeout or internal server error, back-off for 10 seconds
 				this.#queue.delay(10_000)
+			} else {
+				const refusal = acoustiIdLookupError.safeParse(await data.json().catch(() => null))
+				if (refusal.success && isUserKeyError(refusal.data.error.code)) {
+					throw new UserKeyError(refusal.data.error.message)
+				}
 			}
 			throw new Error(`${data.status} - ${data.statusText}`)
 		}
 		const json = await data.json()
 		const parsed = z.union([acoustiIdLookupError, acoustiIdLookupSchema]).parse(json)
 		if (parsed.status === "error") {
+			if (isUserKeyError(parsed.error.code)) throw new UserKeyError(parsed.error.message)
 			log("error", "error", "acoustid", parsed.error.message)
 			throw new Error(parsed.error.message)
 		}
