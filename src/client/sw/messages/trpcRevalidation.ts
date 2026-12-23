@@ -139,6 +139,7 @@ workerSocketClient.metrics.subscribe({
 		} else if (type === "features") {
 			trpcRevalidationOfAllParams(["track", "byMultiTraits"])
 			trpcRevalidationOfAllParams(["album", "byMultiTraits"])
+			trpcRevalidationOfAllParams(["playlist", "generate"])
 		}
 	}
 })
