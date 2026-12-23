@@ -5,9 +5,8 @@ import createTrack, { tryAgainLater } from "server/db/createTrack"
 import listFilesFromDir from "server/db/listFilesFromDir"
 import log from "utils/logger"
 import { socketServer } from "utils/typedWs/server"
-import { stat, unlink } from "fs/promises"
-import { removeImageEntry } from "pages/api/cover/[id]"
-import { join, relative } from "path"
+import { stat } from "fs/promises"
+import { join } from "path"
 import { env } from "env/server.mjs"
 
 // @ts-expect-error -- declaring a global for persisting the instance, but not a global type because it must be imported
@@ -20,6 +19,18 @@ export const loadingStatus = (globalThis.loadingStatus || {
 }
 // @ts-expect-error -- see above
 globalThis.loadingStatus = loadingStatus
+
+// A file may arrive after the initial directory walk. An I/O error is not
+// evidence of a deletion.
+async function stillMissing(path: string) {
+	try {
+		await stat(path)
+		return false
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return true
+		throw error
+	}
+}
 
 function act() {
 	if (loadingStatus.promise) {
@@ -35,73 +46,40 @@ function act() {
 	}, 500)
 	loadingStatus.promise = Promise.all([
 		listFilesFromDir(),
-		listFilesFromDir(".meta")
+		listFilesFromDir(".meta").catch((error: NodeJS.ErrnoException) => {
+			// A new library has no cover directory until its first import.
+			if (error.code === "ENOENT" && error.path === join(env.NEXT_PUBLIC_MUSIC_LIBRARY_FOLDER, ".meta")) return []
+			throw error
+		}),
+		prisma.image.findMany({ select: { path: true } }),
 	])
-		.then(async ([trackFiles, imageFiles]) => {
+		.then(async ([trackFiles, imageFiles, images]) => {
+			const imagePaths = new Set(imageFiles)
+			const root = env.NEXT_PUBLIC_MUSIC_LIBRARY_FOLDER
+			if ((images.length || imagePaths.size) && !images.some(image => imagePaths.has(join(root, image.path)))) {
+				throw new Error("Cover directory and database do not match")
+			}
+			if (!trackFiles.length && await prisma.file.findFirst({ select: { id: true } })) {
+				throw new Error("Empty library with existing tracks")
+			}
+
+			// Indexing can create covers after the directory walk. Never use
+			// that snapshot to delete files or image records. The watcher
+			// still schedules its normal cleanup on file changes.
 			const BATCH_SIZE = 10
-			total = trackFiles.length + imageFiles.length
-			{
-				const promises: Promise<any>[] = []
-				for (let i = 0; i < trackFiles.length; i++) {
-					const file = trackFiles[i]!
-					promises.push(createTrack(file))
-					if (promises.length >= BATCH_SIZE) {
-						await Promise.all(promises)
-						done += BATCH_SIZE
-						promises.length = 0
-					}
+			total = trackFiles.length
+			for (let i = 0; i < trackFiles.length; i += BATCH_SIZE) {
+				const batch = trackFiles.slice(i, i + BATCH_SIZE)
+				const results = await Promise.allSettled(batch.map(file => createTrack(file)))
+				for (const result of results) {
+					if (result.status === "rejected") throw result.reason
 				}
-				await Promise.all(promises)
-				done += promises.length
+				done += batch.length
 			}
-			{
-				const promises: Promise<any>[] = []
-				for (let i = 0; i < imageFiles.length; i++) {
-					promises.push(new Promise<void>(async (resolve) => {
-						const file = imageFiles[i]!
-						let img: { id: string } | null = null
-						const path = relative(env.NEXT_PUBLIC_MUSIC_LIBRARY_FOLDER, file)
-						try {
-							const match = path.match(/\/([a-z0-9]*)_[0-9]{1,4}x[0-9]{1,4}\./)
-							if (!match) {
-								img = await prisma.image.findUnique({
-									where: { path },
-									select: { id: true }
-								})
-								if (!img) throw new Error("unused")
-							} else {
-								const id = match[1]
-								img = await prisma.image.findUnique({
-									where: { id },
-									select: { id: true }
-								})
-								if (!img) throw new Error("derived image without parent")
-							}
-							const stats = await stat(file)
-							if (stats.size === 0) throw new Error("empty file")
-						} catch (e) {
-							if (img) {
-								await removeImageEntry(img.id)
-							} else {
-								await unlink(file)
-								log("event", "event", "fswatcher", `removed image ${file} because it was empty or unused`)
-							}
-						}
-						resolve()
-					}))
-					if (promises.length >= BATCH_SIZE) {
-						await Promise.all(promises)
-						done += BATCH_SIZE
-						promises.length = 0
-					}
-				}
-				await Promise.all(promises)
-				done += promises.length
-			}
-			return [new Set(trackFiles), new Set(imageFiles)] as const
+			return new Set(trackFiles)
 		})
-		.then(async ([trackPaths, imagePaths]) => {
-			try {
+		.then(async (trackPaths) => {
+			if (trackPaths.size) {
 				// remove tracks without files
 				const orphanTracks = await prisma.track.findMany({
 					where: { file: { is: null } },
@@ -116,8 +94,7 @@ function act() {
 					}
 				}
 
-				// since we already listed all files in the library (`listFilesFromDir`),
-				// we can use that to remove files from the db that are no longer in the library
+				// Recheck missing tracks before removing their database records.
 				tracks: {
 					const chunkSize = 300
 					let cursor = 0
@@ -131,59 +108,42 @@ function act() {
 						cursor += chunkSize
 						for (const dbFile of dbFiles) {
 							const absolutePath = join(env.NEXT_PUBLIC_MUSIC_LIBRARY_FOLDER, dbFile.path)
-							if (!trackPaths.has(absolutePath)) {
+							if (!trackPaths.has(absolutePath) && await stillMissing(absolutePath)) {
 								await fileWatcher.removeFileFromDb(absolutePath)
 							}
 						}
 					} while (dbFiles.length === chunkSize)
 				}
-				imgs: {
-					const chunkSize = 300
-					let cursor = 0
-					let dbImages
-					do {
-						dbImages = await prisma.image.findMany({
-							take: chunkSize,
-							skip: cursor,
-							select: { path: true, id: true },
-						})
-						cursor += chunkSize
-						for (const dbImage of dbImages) {
-							if (!imagePaths.has(join(env.NEXT_PUBLIC_MUSIC_LIBRARY_FOLDER, dbImage.path))) {
-								await removeImageEntry(dbImage.id)
-							}
-						}
-					} while (dbImages.length === chunkSize)
-				}
-
-				// remove old acoustidStorage lookups
-				await prisma.acoustidStorage.deleteMany({
-					where: {
-						updatedAt: {
-							lte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) // older than a week
-						}
-					}
-				})
-			} catch (e) {
-				// catching error because lack of cleanup shouldn't prevent app from starting up
-				console.error(new Error("error depopulating database", { cause: e }))
 			}
-		})
-		.then(() => {
+
+			// remove old acoustidStorage lookups
+			await prisma.acoustidStorage.deleteMany({
+				where: {
+					updatedAt: {
+						lte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) // older than a week
+					}
+				}
+			})
+			await tryAgainLater()
 			loadingStatus.populated = true
 			socketServer.onConnection("loading", 1)
+			log("ready", "ready", "fswatcher", "Library scan complete")
+		})
+		.catch(() => {
+			log("error", "error", "fswatcher", "Library scan failed. A later request can retry.")
 		})
 		.finally(() => {
 			socketServer.emit("loading", 1)
 			clearInterval(interval)
 			loadingStatus.promise = null
-			log("ready", "ready", "fswatcher", "All files in the music directory have an entry in the database, all database entries without a file are removed")
-			fileWatcher.scheduleCleanup()
-			tryAgainLater()
 		})
 }
 
-export default async function cover(req: NextApiRequest, res: NextApiResponse) {
+export default async function coldStart(req: NextApiRequest, res: NextApiResponse) {
+	res.setHeader("Cache-Control", "no-store")
+	if (req.query.status === "1") {
+		return res.status(loadingStatus.promise ? 202 : 204).end()
+	}
 	if (loadingStatus.populated) {
 		return res.status(204).end()
 	}

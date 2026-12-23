@@ -2,7 +2,7 @@ import type { NextApiRequest, NextApiResponse } from "next"
 import { getProviders } from "next-auth/react"
 import { authOptions as nextAuthOptions } from "pages/api/auth/[...nextauth]"
 import { getServerSession } from "next-auth"
-import { Suspense, startTransition, useState } from "react"
+import { Suspense, startTransition, useRef, useState } from "react"
 import { ProgressBarSingleton, useProgressBar } from "components/ProgressBar"
 import { socketClient } from "utils/typedWs/react-client"
 import { useQuery } from "@tanstack/react-query"
@@ -23,11 +23,21 @@ export default function Home ({
 }) {
 	const setProgress = useProgressBar()
 	const [ready, setReady] = useState(!shouldAwaitServer)
+	const requested = useRef(false)
 
 	const { data: coldStartLoading } = useQuery(["cold-start"], {
-		queryFn: () => fetch("/api/cold-start", { headers: { Cache: "no-store" } })
-			.then((res) => res.status === 202)
-			.catch(() => false),
+		queryFn: () => {
+			const path = requested.current ? "/api/cold-start?status=1" : "/api/cold-start"
+			requested.current = true
+			return fetch(path, { headers: { Cache: "no-store" } })
+				.then((res) => res.status === 202)
+				.catch(() => false)
+		},
+		// The scan may finish before the WebSocket subscription is attached.
+		// Only the first request of a visit can start work.
+		refetchInterval: (running) => running ? 3000 : false,
+		refetchOnMount: "always",
+		cacheTime: 0,
 		enabled: !ready
 	})
 	socketClient.loading.useSubscription({
