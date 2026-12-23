@@ -26,23 +26,6 @@ const artistSchema = z.object({
 	genres: z.array(z.string()).optional(),
 })
 
-const audioFeaturesSchema = z.object({
-	danceability: z.number(),
-	energy: z.number(),
-	key: z.number(),
-	loudness: z.number(),
-	mode: z.number(),
-	speechiness: z.number(),
-	acousticness: z.number(),
-	instrumentalness: z.number(),
-	liveness: z.number(),
-	valence: z.number(),
-	tempo: z.number(),
-	type: z.literal("audio_features"),
-	id: z.string(),
-	time_signature: z.number(),
-})
-
 const baseTrackSchema = z.object({
 	artists: z.array(artistSchema),
 	disc_number: z.number(),
@@ -116,7 +99,6 @@ type SpotifyApiUrl =
 	| `artists/${string}`
 	| `albums/${string}`
 	| `tracks/${string}`
-	| `audio-features/${string}`
 
 type SpotifyApiSuccessResponse<URL extends SpotifyApiUrl> =
 	URL extends `search?${string}type=track${string}` ? typeof trackSearchSchema["_type"]
@@ -126,7 +108,6 @@ type SpotifyApiSuccessResponse<URL extends SpotifyApiUrl> =
 	: URL extends `artists/${string}` ? typeof artistSchema["_type"]
 	: URL extends `albums/${string}` ? typeof albumSchema["_type"]
 	: URL extends `tracks/${string}` ? typeof trackSchema["_type"]
-	: URL extends `audio-features/${string}` ? typeof audioFeaturesSchema["_type"]
 	: never
 
 type SpotifyApiResponse<URL extends SpotifyApiUrl> = SpotifyApiSuccessResponse<URL> | typeof notFoundSchema["_type"]
@@ -134,7 +115,6 @@ type SpotifyApiResponse<URL extends SpotifyApiUrl> = SpotifyApiSuccessResponse<U
 function getSchema(url: SpotifyApiUrl) {
 	switch (true) {
 		case url.startsWith("tracks/"): return trackSchema
-		case url.startsWith("audio-features/"): return audioFeaturesSchema
 		case url.startsWith("albums/"): return albumSchema
 		case url.startsWith("artists/") && url.endsWith("/albums"): return albumsListSchema
 		case url.startsWith("artists/"): return artistSchema
@@ -147,7 +127,6 @@ function getSchema(url: SpotifyApiUrl) {
 function isListRequest(url: SpotifyApiUrl) {
 	switch (true) {
 		case url.startsWith("tracks/"): return false
-		case url.startsWith("audio-features/"): return false
 		case url.startsWith("albums/"): return false
 		case url.startsWith("artists/") && url.endsWith("/albums"): return true
 		case url.startsWith("artists/"): return false
@@ -346,7 +325,6 @@ class Spotify {
 					spotify: {
 						select: {
 							id: true,
-							tempo: true,
 							album: {
 								select: {
 									id: true,
@@ -378,8 +356,8 @@ class Spotify {
 				return
 			}
 			const spotifyTrack = track && track.spotify ? track.spotify : null
-			if (spotifyTrack && spotifyTrack.album && spotifyTrack.artist && spotifyTrack.tempo) {
-				log("info", "204", "spotify", `already got everything for ${track.name} by ${spotifyTrack.artist.name} in ${spotifyTrack.album.name} (${spotifyTrack.tempo}bps)`)
+			if (spotifyTrack && spotifyTrack.album && spotifyTrack.artist) {
+				log("info", "204", "spotify", `already got everything for ${track.name} by ${spotifyTrack.artist.name} in ${spotifyTrack.album.name}`)
 				this.#running.delete(trackDbId)
 				return
 			}
@@ -867,36 +845,6 @@ class Spotify {
 				}
 				changedTrack = true
 				log("ready", "200", "spotify", `fetched artist ${artistObject.name}`)
-			}
-			featuresFill: if (!spotifyTrack?.tempo && spotifyTrackId) {
-				const featuresData = await this.fetch(`audio-features/${spotifyTrackId}`)
-				if ("error" in featuresData) {
-					log("error", "500", "spotify", `Could not find audio-features for ${spotifyTrackId}`)
-					break featuresFill
-				}
-				await retryable(async () => {
-					await prisma.spotifyTrack.update({
-						where: {
-							id: spotifyTrackId
-						},
-						data: {
-							danceability: featuresData.danceability,
-							energy: featuresData.energy,
-							key: featuresData.key,
-							loudness: featuresData.loudness,
-							mode: featuresData.mode,
-							speechiness: featuresData.speechiness,
-							acousticness: featuresData.acousticness,
-							instrumentalness: featuresData.instrumentalness,
-							liveness: featuresData.liveness,
-							valence: featuresData.valence,
-							tempo: featuresData.tempo,
-							timeSignature: featuresData.time_signature,
-						}
-					})
-				})
-				changedTrack = true
-				log("ready", "200", "spotify", `fetched track features ${track.name}`)
 			}
 			artistConnect: if (artistObject && !artistObject.artistId) {
 				const singleChoice = await prisma.artist.findMany({

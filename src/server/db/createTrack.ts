@@ -10,6 +10,7 @@ import type { PrismaClientInitializationError, PrismaClientKnownRequestError, Pr
 import { constants } from "node:fs"
 import { lastFm } from "server/persistent/lastfm"
 import { acoustId } from "server/persistent/acoustId"
+import { audioFeatures } from "server/persistent/audioFeatures"
 import { cleanGenreList, simplifiedName } from "utils/sanitizeString"
 import log from "utils/logger"
 import retryable from "utils/retryable"
@@ -381,6 +382,7 @@ export default async function createTrack(path: string, retries = 0): Promise<tr
 			}, isMultiArtistAlbum)
 		}
 		log("event", "event", "fswatcher", `added ${relativePath}`)
+		audioFeatures.enqueue(track.id)
 		await computeTrackCover(track.id, { album: true, artist: true })
 		socketServer.emit("add", { type: "track", id: track.id })
 		if (track.artistId) socketServer.emit("add", { type: "artist", id: track.artistId })

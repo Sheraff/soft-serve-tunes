@@ -8,16 +8,10 @@ import retryable from "utils/retryable"
 import { socketServer } from "utils/typedWs/server"
 import { prisma } from "server/db/client"
 import { TRPCError } from "@trpc/server"
+import { Prisma } from "@prisma/client"
+import { TRACK_TRAITS, type TraitTarget, traitsSql } from "server/db/trackTraits"
 
-export const zTrackTraits = z.enum([
-  "danceability",
-  "energy",
-  "speechiness",
-  "acousticness",
-  "instrumentalness",
-  "liveness",
-  "valence",
-])
+export const zTrackTraits = z.enum(TRACK_TRAITS)
 
 const searchable = publicProcedure.query(({ ctx }) => {
   return ctx.prisma.track.findMany({
@@ -198,59 +192,41 @@ const like = protectedProcedure.input(z.object({
   return track
 })
 
-export async function getSpotifyTracksByMultiTraitsWithTarget(
-  traits: {
-    trait: z.infer<typeof zTrackTraits>,
-    value: number | string
-  }[],
+export async function getTracksByMultiTraitsWithTarget(
+  traits: TraitTarget[],
   count: number,
   excludeIds: string[] = [],
 ) {
-  const tracks = await prisma.$queryRawUnsafe<{
+  const { distance, isCandidate } = traitsSql(traits)
+  const tracks = await prisma.$queryRaw<{
     id: string
     name: string
-    score: number
     artistId: string | null
     artistName: string | null
     albumId: string | null
     albumName: string | null
-  }[]>(`
-    WITH spotify_list AS (
-      SELECT
-        public."SpotifyTrack"."trackId",
-        (0 - ${traits.map((t) => `ABS(${t.value} - public."SpotifyTrack"."${t.trait}")`).join(" - ")})::float as score
-      FROM public."SpotifyTrack"
-      WHERE (
-        public."SpotifyTrack"."durationMs" > 30000
-        AND ${traits.map((t) => `
-          public."SpotifyTrack"."${t.trait}" IS NOT NULL
-          AND public."SpotifyTrack"."${t.trait}" <> 0
-        `).join(" AND ")}
-        AND ${traits.map((t) => `
-          ABS(${t.value} - public."SpotifyTrack"."${t.trait}") < 0.5
-        `).join(" AND ")}
-      )
-    )
+  }[]>`
     SELECT
       tracks.id as id,
       tracks.name as name,
       artists.id as "artistId",
       artists.name as "artistName",
       albums.id as "albumId",
-      albums.name as "albumName",
-      spotify_list.score as score
-    FROM public."Track" tracks
-    INNER JOIN spotify_list ON spotify_list."trackId" = tracks.id
+      albums.name as "albumName"
+    FROM public."TrackFeatures" features
+    INNER JOIN public."Track" tracks ON tracks.id = features."trackId"
+    INNER JOIN public."File" files ON files."trackId" = tracks.id
     LEFT JOIN public."Artist" artists ON artists.id = tracks."artistId"
     LEFT JOIN public."Album" albums ON albums.id = tracks."albumId"
+    WHERE ${isCandidate}
     ${excludeIds.length
-      ? `WHERE tracks.id NOT IN (${excludeIds.map((id) => `'${id}'`).join(", ")})`
-      : ""
+      ? Prisma.sql`AND tracks.id NOT IN (${Prisma.join(excludeIds)})`
+      : Prisma.empty
     }
-    ORDER BY score DESC
+    ORDER BY ${distance} ASC, tracks.id
     LIMIT ${count}
     ;
-  `)
+  `
 
   return tracks.map((track) => ({
     id: track.id,
@@ -272,7 +248,7 @@ const byMultiTraits = protectedProcedure.input(z.object({
     value: z.string(),
   })),
 })).query(async ({ input }) => {
-  return getSpotifyTracksByMultiTraitsWithTarget(input.traits, 6)
+  return getTracksByMultiTraitsWithTarget(input.traits, 6)
 })
 
 export const trackRouter = router({

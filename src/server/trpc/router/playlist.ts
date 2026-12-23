@@ -1,6 +1,6 @@
 import { router, publicProcedure, protectedProcedure } from "server/trpc/trpc"
 import { z } from "zod"
-import { getSpotifyTracksByMultiTraitsWithTarget, zTrackTraits } from "./track"
+import { getTracksByMultiTraitsWithTarget, zTrackTraits } from "./track"
 import { TRPCError } from "@trpc/server"
 import extractPlaylistCredits from "client/db/useMakePlaylist/extractPlaylistCredits"
 import descriptionFromPlaylistCredits from "client/db/useMakePlaylist/descriptionFromPlaylistCredits"
@@ -71,7 +71,7 @@ const generate = protectedProcedure.input(z.object({
   })),
 })).query(async ({ input }) => {
   if (input.type === "by-multi-traits") {
-    return getSpotifyTracksByMultiTraitsWithTarget(input.traits, 15)
+    return getTracksByMultiTraitsWithTarget(input.traits, 15)
   }
 })
 
@@ -82,7 +82,7 @@ const more = protectedProcedure.input(
   })
 ).mutation(async ({ input, ctx }) => {
   if (input.type === "by-similar-tracks") {
-    const features = await ctx.prisma.spotifyTrack.aggregate({
+    const features = await ctx.prisma.trackFeatures.aggregate({
       where: { trackId: { in: input.trackIds } },
       _avg: {
         danceability: true,
@@ -100,12 +100,12 @@ const more = protectedProcedure.input(
         traits.push({ trait, value })
       }
       return traits
-    }, [] as Parameters<typeof getSpotifyTracksByMultiTraitsWithTarget>[0])
+    }, [] as Parameters<typeof getTracksByMultiTraitsWithTarget>[0])
     if (traits.length === 0) {
       log("error", "empty", "trpc", "No traits found")
       return []
     }
-    return await getSpotifyTracksByMultiTraitsWithTarget(traits, 15, input.trackIds)
+    return await getTracksByMultiTraitsWithTarget(traits, 15, input.trackIds)
   }
 })
 

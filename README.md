@@ -49,6 +49,37 @@ counts as `unconfirmed`. This includes skipped files, missing tracks and
 some failed saves. Orphan cleanup and cold-start removals run outside the
 queue. Metrics contain no file names, paths, IDs or tags.
 
+## Audio features
+
+Every track has 7 subjective measurements between 0 and 1: danceability,
+energy, speechiness, acousticness, instrumentalness, liveness and valence.
+They are used to suggest tracks and albums, and to add similar tracks to a
+playlist. They used to come from Spotify's API, which doesn't give them
+anymore. Now the server measures them from the audio files, on the same scales.
+
+They are in the `TrackFeatures` table. Its `source` column says where the
+values come from: `spotify` (copied from `SpotifyTrack`), `audio` (measured
+by us) or `failed` (the file could not be read).
+
+- New tracks are measured when they are added. The others are after a cold
+  start, along with the copy of Spotify's old values.
+- It happens in a separate process with a low priority, one track at a time
+  (`src/server/persistent/audioFeatures`). It stops after 30 seconds without
+  work.
+- It needs `ffmpeg`, and a model in the folder that
+  `AUDIO_FEATURES_MODEL_FOLDER` names (`model/audio-features` by default).
+  Without the model the app works, but new tracks are not measured.
+
+The model is made of 4 files, which are not in this repository. `encoder.onnx`
+and `edges.onnx` turn audio into numbers that describe it. They come from
+[Essentia's MAEST and Discogs-EffNet](https://essentia.upf.edu/models.html),
+for non-commercial use only. `head.json` and `head.bin` turn these numbers into our 7 measurements,
+and are trained on the tracks of the library that Spotify had measured. Back
+these files up. To make them again, see the start of each script in
+`scripts/audio-features`: `build_encoder.py`, `describe.mjs` then `train.py`.
+`export.sql` makes the `tracks.csv` that the last two need. After a change in
+the model, increase `MODEL_VERSION` to measure tracks again.
+
 ------
 
 
