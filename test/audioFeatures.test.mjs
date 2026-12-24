@@ -69,27 +69,39 @@ test("the spectrogram stays the one that the model was trained with", () => {
 })
 
 test("the head mixes the features of known tracks, then follows the curve", async () => {
+	const curve = [0, 0.5, 1, 0, 0.2, 1] // from, then to
 	const numbers = [
-		0, 0, // means
-		1, 1, // scales
-		10, 10, // limits
+		// first part
+		1, 0, // offset
 		1, 0, 0, 1, // projection
 		0, 0, 3, 0, // 2 known tracks
 		0.5, -0.5, // their weights
 		0.5, // average
-		0, 0.5, 1, // curve, from
-		0, 0.2, 1, // curve, to
+		...curve,
+		// second part, which only looks at the first input
+		0, 0,
+		1, 0,
+		0, 0, 3, 0,
+		0, 0,
+		0.75,
+		...curve,
 	]
 	await writeFile(join(folder, "head.bin"), new Uint8Array(Float32Array.from(numbers).buffer))
-	const sizes = { features: ["energy"], inputs: 2, dimensions: 2, examples: 2, gamma: 1, curvePoints: 3 }
+	const sizes = {
+		inputs: 2, dimensions: 2, examples: 2, curvePoints: 3,
+		parts: [{ features: ["energy"], inputs: 2, gamma: 1 }, { features: ["liveness"], inputs: 1, gamma: 1 }],
+	}
 	await writeFile(join(folder, "head.json"), JSON.stringify(sizes))
 	const head = await loadHead(folder)
 	const near = (/** @type {number} */ a, /** @type {number} */ b) => assert.ok(Math.abs(a - b) < 1e-3, `${a} instead of ${b}`)
-	near(head(Float32Array.of(0, 0)).energy, 1)
-	near(head(Float32Array.of(3, 0)).energy, 0)
-	near(head(Float32Array.of(1.5, 0)).energy, 0.2)
+	// a track at a distance of 3 is still a bit similar: 4 * exp(-3) = 0.199
+	near(head(Float32Array.of(1, 0)).energy, 0.2 + 0.8 * (1 - 0.199))
+	near(head(Float32Array.of(4, 0)).energy, 0.2 * 0.199)
+	near(head(Float32Array.of(2.5, 0)).energy, 0.2)
+	near(head(Float32Array.of(2.5, 0)).liveness, 0.6)
 	assert.throws(() => head(Float32Array.of(0)), /expects 2 numbers/)
 	assert.throws(() => head(Float32Array.of(NaN, 0)), /invalid numbers/)
+	assert.throws(() => head(Float32Array.of(0, Infinity)), /invalid numbers/)
 
 	await writeFile(join(folder, "head.json"), JSON.stringify({ ...sizes, examples: 1 }))
 	await assert.rejects(loadHead(folder), /head.json needs/)
@@ -115,12 +127,12 @@ test("only the file is blamed for what comes from the file", async () => {
 const needsModel = { skip: !existsSync(join(MODEL_FOLDER, "head.bin")) && `no model in ${MODEL_FOLDER}` }
 
 test("the worker measures music, and reports files without any", needsModel, async () => {
-	const { features } = JSON.parse(await readFile(join(MODEL_FOLDER, "head.json"), "utf8"))
+	const { parts } = JSON.parse(await readFile(join(MODEL_FOLDER, "head.json"), "utf8"))
 	const worker = fork(WORKER, [MODEL_FOLDER])
 	try {
 		worker.send({ path: music })
 		const [measured] = await once(worker, "message")
-		assert.deepEqual(Object.keys(measured.features), features)
+		assert.deepEqual(Object.keys(measured.features).sort(), parts.flatMap((/** @type {{ features: string[] }} */ part) => part.features).sort())
 		for (const value of Object.values(measured.features)) assert.ok(value >= 0 && value <= 1, `${value} is not between 0 and 1`)
 		assert.ok(measured.features.instrumentalness > 0.5, "nobody sings in this file")
 		// above 0.33, Spotify takes it for speech mixed with music

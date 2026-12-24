@@ -19,6 +19,8 @@ const { default: ort } = await import("onnxruntime-node")
 /** Longer files (mixes, podcasts...) are only listened to up to here */
 const MAX_SECONDS = 30 * 60
 const MIN_SECONDS = 5
+/** Decoding takes a few seconds at most. Shorter than the limit of ./index.ts, which stops this process but not ffmpeg. */
+const DECODER_TIMEOUT = 2 * 60_000
 
 /** The encoder listens to 10s at a time */
 const WINDOW_FRAMES = 626
@@ -78,7 +80,7 @@ function runDecoder(path) {
 			"-t", String(MAX_SECONDS),
 			"-i", path,
 			"-map", "0:a:0", "-ac", "1", "-ar", String(SAMPLE_RATE), "-f", "s16le", "-",
-		], { stdio: ["ignore", "pipe", "pipe"] })
+		], { stdio: ["ignore", "pipe", "pipe"], timeout: DECODER_TIMEOUT, killSignal: "SIGKILL" })
 		/** @type {Buffer[]} */
 		const chunks = []
 		let errors = ""

@@ -223,7 +223,8 @@ export async function getTracksByMultiTraitsWithTarget(
       ? Prisma.sql`AND tracks.id NOT IN (${Prisma.join(excludeIds)})`
       : Prisma.empty
     }
-    ORDER BY ${distance} ASC, tracks.id
+    -- many tracks have an instrumentalness of 0: without the hash, always the oldest would be chosen
+    ORDER BY ${distance} ASC, md5(tracks.id)
     LIMIT ${count}
     ;
   `

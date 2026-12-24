@@ -229,9 +229,10 @@ class AudioFeatures {
 		}
 		await retryable(async () => {
 			// not an upsert: it would throw if the track was removed in the meantime
-			const { count } = await prisma.trackFeatures.updateMany({ where: { trackId }, data })
+			const { count } = await prisma.trackFeatures.updateMany({ where: { trackId, source: { not: "spotify" } }, data })
 			if (count || !(await prisma.track.count({ where: { id: trackId } }))) return
-			await prisma.trackFeatures.create({ data: { ...data, trackId } })
+			// skipped if Spotify's values were copied in the meantime
+			await prisma.trackFeatures.createMany({ data: { ...data, trackId }, skipDuplicates: true })
 		})
 		return isMeasured ? "measured" : "unreadable"
 	}

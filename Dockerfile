@@ -65,11 +65,13 @@ RUN DATABASE_URL=postgresql://placeholder:placeholder@localhost:5432/placeholder
 # (node_modules/.prisma) stays, and so does the prisma command: the client
 # names it as a companion package. Next's compiler (two builds of it, 250 MB)
 # is only used by `next build` and `next dev`. onnxruntime-node comes with its
-# builds for all systems.
+# builds for all systems and processors.
 RUN npm prune --omit=dev \
 	&& rm -rf node_modules/@next/swc-* \
 		node_modules/onnxruntime-node/bin/napi-v*/darwin \
-		node_modules/onnxruntime-node/bin/napi-v*/win32
+		node_modules/onnxruntime-node/bin/napi-v*/win32 \
+	&& find node_modules/onnxruntime-node/bin/napi-v*/linux -mindepth 1 -maxdepth 1 \
+		! -name "$(node -p process.arch)" -exec rm -rf {} +
 
 FROM base
 ENV NODE_ENV=production

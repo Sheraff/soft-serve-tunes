@@ -256,7 +256,7 @@ function getAlbumsByMultiTraitsWithTarget (traits: TraitTarget[]) {
     INNER JOIN public."Album" albums ON albums.id = tracks."albumId"
     WHERE ${isCandidate}
     GROUP BY albums.id, albums.name
-    ORDER BY AVG(${distance}) ASC, albums.id
+    ORDER BY AVG(${distance}) ASC, md5(albums.id)
     LIMIT ${LISTS_SIZE}
     ;
   `

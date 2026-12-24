@@ -10,6 +10,10 @@ import { join } from "node:path"
  * "kernel ridge regression"). To keep that small and fast, descriptions are
  * first projected on fewer dimensions.
  *
+ * It has several parts, which each give some of the features and have their
+ * own idea of which tracks are similar: what tells that a track is live is not
+ * what tells that it is happy.
+ *
  * head.json has the sizes, and head.bin the numbers, all float32, in the order
  * in which they are read below.
  */
@@ -19,41 +23,43 @@ import { join } from "node:path"
  * @returns {Promise<(description: Float32Array) => Record<string, number>>}
  */
 export async function loadHead(folder) {
-	/** @type {{ features: string[], inputs: number, dimensions: number, examples: number, gamma: number, curvePoints: number }} */
-	const { features, inputs, dimensions, examples, gamma, curvePoints } = JSON.parse(await readFile(join(folder, "head.json"), "utf8"))
+	/** @type {{ inputs: number, dimensions: number, examples: number, curvePoints: number, parts: { features: string[], inputs: number, gamma: number }[] }} */
+	const { inputs, dimensions, examples, curvePoints, parts } = JSON.parse(await readFile(join(folder, "head.json"), "utf8"))
 	const bytes = await readFile(join(folder, "head.bin"))
 	const all = new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
-	let offset = 0
-	const take = (/** @type {number} */ length) => all.subarray(offset, offset += length)
-	/** average of each input, and what to multiply it by afterwards */
-	const means = take(inputs)
-	const scales = take(inputs)
-	/** largest scaled value of each input */
-	const limits = take(inputs)
-	const projection = take(inputs * dimensions)
-	const known = take(examples * dimensions)
-	const weights = take(examples * features.length)
-	const averages = take(features.length)
-	/** for each feature: raw predictions, then the values that they stand for */
-	const curves = features.map(() => ({ from: take(curvePoints), to: take(curvePoints) }))
-	if (offset !== all.length) throw new Error(`head.bin has ${all.length} numbers, but head.json needs ${offset}`)
+	let position = 0
+	const take = (/** @type {number} */ length) => all.subarray(position, position += length)
+	const loaded = parts.map(part => ({
+		...part,
+		offset: take(dimensions),
+		/** a part can ignore the end of the description */
+		projection: take(part.inputs * dimensions),
+		known: take(examples * dimensions),
+		weights: take(examples * part.features.length),
+		averages: take(part.features.length),
+		/** for each feature: raw predictions, then the values that they stand for */
+		curves: part.features.map(() => ({ from: take(curvePoints), to: take(curvePoints) })),
+	}))
+	if (position !== all.length) throw new Error(`head.bin has ${all.length} numbers, but head.json needs ${position}`)
 
 	return function head(description) {
 		if (description.length !== inputs) throw new Error(`the model expects ${inputs} numbers, received ${description.length}`)
-		const projected = new Float64Array(dimensions)
-		for (let i = 0; i < inputs; i++) {
-			const value = Math.max(-limits[i], Math.min(limits[i], (description[i] - means[i]) * scales[i]))
-			if (!Number.isFinite(value)) throw new Error("the description of the track has invalid numbers")
-			for (let j = 0; j < dimensions; j++) projected[j] += value * projection[i * dimensions + j]
-		}
-		const sums = Array.from(averages)
-		for (let example = 0; example < examples; example++) {
-			let distance = 0
-			for (let j = 0; j < dimensions; j++) distance += (projected[j] - known[example * dimensions + j]) ** 2
-			const similarity = Math.exp(-gamma * distance)
-			for (let k = 0; k < sums.length; k++) sums[k] += similarity * weights[example * sums.length + k]
-		}
-		return Object.fromEntries(features.map((feature, k) => [feature, followCurve(curves[k], sums[k])]))
+		if (!description.every(Number.isFinite)) throw new Error("the description of the track has invalid numbers")
+		return Object.fromEntries(loaded.flatMap(part => {
+			const projected = Float64Array.from(part.offset, value => -value)
+			for (let i = 0; i < part.inputs; i++) {
+				for (let j = 0; j < dimensions; j++) projected[j] += description[i] * part.projection[i * dimensions + j]
+			}
+			const sums = Array.from(part.averages)
+			for (let example = 0; example < examples; example++) {
+				let squares = 0
+				for (let j = 0; j < dimensions; j++) squares += (projected[j] - part.known[example * dimensions + j]) ** 2
+				const distance = part.gamma * Math.sqrt(squares)
+				const similarity = (1 + distance) * Math.exp(-distance)
+				for (let k = 0; k < sums.length; k++) sums[k] += similarity * part.weights[example * sums.length + k]
+			}
+			return part.features.map((feature, k) => [feature, followCurve(part.curves[k], sums[k])])
+		}))
 	}
 }
 
