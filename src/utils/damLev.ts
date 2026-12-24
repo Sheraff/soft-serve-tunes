@@ -64,8 +64,10 @@ export default function damLev(source: string, target: string): number {
 
 	// Initialize the scoring matrix
 	const INF = sourceLength + targetLength
-	const rowSize = sourceLength + 1
-	score = growArrayDamLev(score, (sourceLength + 1) * (targetLength + 1))
+	// a row for each character of the source, a column for each of the target, and two more of both
+	// (the original has `sourceLength + 1` here, so rows overlap if the target is the longer one)
+	const rowSize = targetLength + 2
+	score = growArrayDamLev(score, (sourceLength + 2) * rowSize)
 	score[0] = INF
 
 	for (i = 0; i <= sourceLength; i++) {
