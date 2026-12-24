@@ -37,6 +37,23 @@ before(async () => {
 after(() => rm(folder, { recursive: true, force: true }))
 
 /**
+ * @param {unknown} sizes
+ * @param {number[]} numbers
+ */
+async function writeHead(sizes, numbers) {
+	await writeFile(join(folder, "head.json"), JSON.stringify(sizes))
+	await writeFile(join(folder, "head.bin"), new Uint8Array(Float32Array.from(numbers).buffer))
+}
+
+/**
+ * @param {number} actual
+ * @param {number} expected
+ */
+function near(actual, expected) {
+	assert.ok(Math.abs(actual - expected) < 1e-3, `${actual} instead of ${expected}`)
+}
+
+/**
  * With only `folder` on the PATH, and maybe a program that takes the place of ffmpeg
  * @param {() => Promise<unknown>} callback
  */
@@ -69,6 +86,7 @@ test("the spectrogram stays the one that the model was trained with", () => {
 })
 
 test("the head mixes the features of known tracks", async () => {
+	// like older models, this one has the same number of examples for all parts
 	const numbers = [
 		// first part
 		1, 0, // offset
@@ -83,14 +101,12 @@ test("the head mixes the features of known tracks", async () => {
 		0, 0,
 		2,
 	]
-	await writeFile(join(folder, "head.bin"), new Uint8Array(Float32Array.from(numbers).buffer))
 	const sizes = {
 		inputs: 2, dimensions: 2, examples: 2,
 		parts: [{ features: ["energy"], logit: [false], inputs: 2, gamma: 1 }, { features: ["liveness"], logit: [true], inputs: 1, gamma: 1 }],
 	}
-	await writeFile(join(folder, "head.json"), JSON.stringify(sizes))
+	await writeHead(sizes, numbers)
 	const head = await loadHead(folder)
-	const near = (/** @type {number} */ a, /** @type {number} */ b) => assert.ok(Math.abs(a - b) < 1e-3, `${a} instead of ${b}`)
 	// a track at a distance of 3 is still a bit similar: 4 * exp(-3) = 0.199
 	near(head(Float32Array.of(1, 0)).features.energy, 1 - 0.0996)
 	near(head(Float32Array.of(4, 0)).features.energy, 0.0996)
@@ -101,8 +117,70 @@ test("the head mixes the features of known tracks", async () => {
 	assert.throws(() => head(Float32Array.of(NaN, 0)), /invalid numbers/)
 	assert.throws(() => head(Float32Array.of(0, Infinity)), /invalid numbers/)
 
-	await writeFile(join(folder, "head.json"), JSON.stringify({ ...sizes, examples: 1 }))
+	await writeHead({ ...sizes, examples: 1 }, numbers)
 	await assert.rejects(loadHead(folder), /head.json needs/)
+})
+
+test("each part of the head can have its own number of known tracks", async t => {
+	const numbers = [
+		// first part
+		0, 0, // offset
+		1, 0, 0, 1, // projection
+		0, 0, 20, 0, 40, 0, // 3 known tracks, too far apart to be mixed
+		0.1, -0.1, 0.2, -0.2, 0.3, -0.3, // their weights for each feature
+		0.5, 0.5, // averages
+		// second part
+		0, 0,
+		1, 0, 0, 1,
+		0, 20, // 1 known track
+		0.25,
+		0.5,
+	]
+	const energy = { features: ["energy", "valence"], logit: [false, false], inputs: 2, gamma: 1, examples: 3 }
+	const liveness = { features: ["liveness"], logit: [false], inputs: 2, gamma: 1, examples: 1 }
+	const sizes = { inputs: 2, dimensions: 2, parts: [energy, liveness] }
+
+	const { examples: _, ...withoutExamples } = liveness
+	for (const [name, variant] of Object.entries({
+		"own numbers": sizes,
+		"own numbers win over the shared one": { ...sizes, examples: 2 },
+		"shared number for the part without its own": { ...sizes, examples: 1, parts: [energy, withoutExamples] },
+	})) {
+		await t.test(name, async () => {
+			await writeHead(variant, numbers)
+			const head = await loadHead(folder)
+			for (const { input, ...expected } of [
+				{ input: [0, 0], energy: 0.6, valence: 0.4, liveness: 0.5 },
+				{ input: [20, 0], energy: 0.7, valence: 0.3, liveness: 0.5 },
+				{ input: [40, 0], energy: 0.8, valence: 0.2, liveness: 0.5 },
+				{ input: [0, 20], energy: 0.5, valence: 0.5, liveness: 0.75 },
+			]) {
+				const { features } = head(Float32Array.from(input))
+				near(features.energy, expected.energy)
+				near(features.valence, expected.valence)
+				near(features.liveness, expected.liveness)
+			}
+		})
+	}
+
+	// numbers that are missing, or that no part asked for
+	await writeHead(sizes, numbers.slice(0, -1))
+	await assert.rejects(loadHead(folder), /head.bin has 29 numbers, but head.json needs 30/)
+	await writeHead(sizes, [...numbers, 0])
+	await assert.rejects(loadHead(folder), /head.bin has 31 numbers, but head.json needs 30/)
+	// a file cut in the middle of a number
+	await writeHead(sizes, numbers)
+	await writeFile(join(folder, "head.bin"), (await readFile(join(folder, "head.bin"))).subarray(0, -1))
+	await assert.rejects(loadHead(folder), RangeError)
+	// a wrong number of examples in only one of the parts
+	await writeHead({ ...sizes, parts: [energy, { ...liveness, examples: 2 }] }, numbers)
+	await assert.rejects(loadHead(folder), /head.json needs 33/)
+	await writeHead({ ...sizes, parts: [{ ...energy, examples: 2 }, liveness] }, numbers)
+	await assert.rejects(loadHead(folder), /head.json needs 26/)
+	await writeHead({ ...sizes, parts: [energy, withoutExamples] }, numbers)
+	await assert.rejects(loadHead(folder), /invalid number of examples for liveness: undefined/)
+	await writeHead({ ...sizes, parts: [energy, { ...liveness, examples: 1.5 }] }, numbers)
+	await assert.rejects(loadHead(folder), /invalid number of examples for liveness: 1.5/)
 })
 
 test("only the file is blamed for what comes from the file", async () => {
