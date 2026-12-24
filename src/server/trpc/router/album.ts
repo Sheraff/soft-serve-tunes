@@ -5,6 +5,7 @@ import { audioDb } from "server/persistent/audiodb"
 import log from "utils/logger"
 import { zTrackTraits } from "./track"
 import { prisma } from "server/db/client"
+import { type TraitTarget, traitsSql } from "server/db/trackTraits"
 import { TRPCError } from "@trpc/server"
 
 const LISTS_SIZE = 30
@@ -240,49 +241,26 @@ const mostRecentAdd = publicProcedure.query(async ({ ctx }) => {
   return recent
 })
 
-function getAlbumsBySpotifyTracksByMultiTraitsWithTarget (
-  traits: {
-    trait: z.infer<typeof zTrackTraits>,
-    value: number | string
-  }[]
-) {
-  return prisma.$queryRawUnsafe<{
+function getAlbumsByMultiTraitsWithTarget (traits: TraitTarget[]) {
+  const { distance, isLongEnough, isAlbumClose } = traitsSql(traits)
+  return prisma.$queryRaw<{
     id: string
     name: string
-    score: number | null
-  }[]>(`
-    WITH spotify_list AS (
-      SELECT
-        public."SpotifyTrack"."albumId",
-        AVG(0 - ${traits.map((t) => `ABS(${t.value} - public."SpotifyTrack"."${t.trait}")`).join(" - ")})::float as score
-      FROM public."SpotifyTrack"
-      WHERE (
-        public."SpotifyTrack"."durationMs" > 30000
-        AND ${traits.map((t) => `
-          public."SpotifyTrack".${t.trait} IS NOT NULL
-          AND public."SpotifyTrack".${t.trait} <> 0
-        `).join(" AND ")}
-        AND ${traits.map((t) => `
-          ABS(${t.value} - public."SpotifyTrack".${t.trait}) < 0.5
-        `).join(" AND ")}
-      )
-      GROUP BY public."SpotifyTrack"."albumId"
-      HAVING public."SpotifyTrack"."albumId" IS NOT NULL
-    )
+  }[]>`
     SELECT
       albums.id as id,
-      albums.name as name,
-      spotify_list.score as score
-    FROM public."Album" albums
-    INNER JOIN public."SpotifyAlbum" spotify_albums
-      ON spotify_albums."albumId" = albums.id
-    INNER JOIN spotify_list
-      ON spotify_list."albumId" = spotify_albums.id
-    WHERE spotify_list.score IS NOT NULL
-    ORDER BY score DESC
+      albums.name as name
+    FROM public."TrackFeatures" features
+    INNER JOIN public."Track" tracks ON tracks.id = features."trackId"
+    INNER JOIN public."File" files ON files."trackId" = tracks.id
+    INNER JOIN public."Album" albums ON albums.id = tracks."albumId"
+    WHERE ${isLongEnough}
+    GROUP BY albums.id, albums.name
+    HAVING ${isAlbumClose}
+    ORDER BY AVG(${distance}) ASC, md5(albums.id)
     LIMIT ${LISTS_SIZE}
     ;
-  `)
+  `
 }
 
 const byMultiTraits = protectedProcedure.input(z.object({
@@ -291,7 +269,7 @@ const byMultiTraits = protectedProcedure.input(z.object({
     value: z.string(),
   })),
 })).query(async ({ input }) => {
-  return await getAlbumsBySpotifyTracksByMultiTraitsWithTarget(input.traits)
+  return await getAlbumsByMultiTraitsWithTarget(input.traits)
 })
 
 
