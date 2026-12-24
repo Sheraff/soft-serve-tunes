@@ -8,6 +8,9 @@
 # testing
 /coverage
 
+# model of the audio features, not ours to publish
+/model/
+
 # database
 /prisma/*.sqlite
 /prisma/*.sqlite-journal

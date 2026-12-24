@@ -3,6 +3,7 @@ import { type AllRoutes, type RouterInputs } from "utils/trpc"
 import { workerSocketClient } from "utils/typedWs/vanilla-client"
 import { deserialize, serialize } from "superjson"
 import { addToBatch } from "client/sw/trpc/batch"
+import { CACHES } from "../utils/constants"
 declare var self: ServiceWorkerGlobalScope // eslint-disable-line no-var
 
 type BatchRevalidationItem<TRouteKey extends AllRoutes> = {
@@ -45,6 +46,18 @@ export default function trpcRevalidation<
 		clearTimeout(revalidationTimeout)
 	}
 	revalidationTimeout = setTimeout(processRevalidation, 1_000)
+}
+
+/** For when we don't know which params were used: revalidate all those that are in the cache */
+async function trpcRevalidationOfAllParams(keys: AllRoutes[]) {
+	const cache = await caches.open(CACHES.trpc)
+	const requests = await cache.keys()
+	for (const request of requests) {
+		const url = new URL(request.url)
+		const key = keys.find(key => url.pathname === `/api/trpc/${key.join(".")}`)
+		const input = url.searchParams.get("input")
+		if (key && input) trpcRevalidation({ key, params: deserialize(JSON.parse(input)) })
+	}
 }
 
 workerSocketClient.add.subscribe({
@@ -123,6 +136,12 @@ workerSocketClient.metrics.subscribe({
 			trpcRevalidation({ key: ["artist", "mostFav"] })
 			trpcRevalidation({ key: ["album", "mostFav"] })
 			trpcRevalidation({ key: ["genre", "mostFav"] })
+		} else if (type === "features") {
+			trpcRevalidationOfAllParams([
+				["track", "byMultiTraits"],
+				["album", "byMultiTraits"],
+				["playlist", "generate"],
+			])
 		}
 	}
 })

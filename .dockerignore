@@ -13,6 +13,10 @@ build
 .env*
 *.pem
 
+# The model of the audio features. The image is public, the model is not ours
+# to publish: it is mounted when the container starts.
+model
+
 # Local databases and logs.
 prisma/*.sqlite
 prisma/*.sqlite-journal
@@ -23,6 +27,7 @@ core
 .git
 .github
 .vscode
+test
 .DS_Store
 favicon.ai
 favicon.png
