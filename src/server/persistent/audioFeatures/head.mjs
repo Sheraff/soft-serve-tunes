@@ -16,7 +16,9 @@ import { join } from "node:path"
  * way we have to find similar tracks.
  *
  * head.json has the sizes, and head.bin the numbers, all float32, in the order
- * in which they are read below.
+ * in which they are read below. Parts can be trained on different tracks, so
+ * each has its own number of `examples`. Older models have a single number for
+ * all parts, next to `parts`: it is used for the parts that don't have their own.
  */
 
 /** @typedef {{ features: Record<string, number>, vector: number[] }} Measure */
@@ -26,21 +28,28 @@ import { join } from "node:path"
  * @returns {Promise<(description: Float32Array) => Measure>}
  */
 export async function loadHead(folder) {
-	/** @type {{ inputs: number, dimensions: number, examples: number, parts: { features: string[], logit: boolean[], inputs: number, gamma: number }[] }} */
-	const { inputs, dimensions, examples, parts } = JSON.parse(await readFile(join(folder, "head.json"), "utf8"))
+	/** @type {{ inputs: number, dimensions: number, examples?: number, parts: { features: string[], logit: boolean[], inputs: number, gamma: number, examples?: number }[] }} */
+	const { inputs, dimensions, examples: sharedExamples, parts } = JSON.parse(await readFile(join(folder, "head.json"), "utf8"))
 	const bytes = await readFile(join(folder, "head.bin"))
 	const all = new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
 	let position = 0
 	const take = (/** @type {number} */ length) => all.subarray(position, position += length)
-	const loaded = parts.map(part => ({
-		...part,
-		offset: take(dimensions),
-		/** a part can ignore the end of the description */
-		projection: take(part.inputs * dimensions),
-		known: take(examples * dimensions),
-		weights: take(examples * part.features.length),
-		averages: take(part.features.length),
-	}))
+	const loaded = parts.map(part => {
+		const examples = part.examples ?? sharedExamples
+		if (examples === undefined || !Number.isInteger(examples) || examples < 1) {
+			throw new Error(`head.json has an invalid number of examples for ${part.features.join(", ")}: ${examples}`)
+		}
+		return {
+			...part,
+			examples,
+			offset: take(dimensions),
+			/** a part can ignore the end of the description */
+			projection: take(part.inputs * dimensions),
+			known: take(examples * dimensions),
+			weights: take(examples * part.features.length),
+			averages: take(part.features.length),
+		}
+	})
 	if (position !== all.length) throw new Error(`head.bin has ${all.length} numbers, but head.json needs ${position}`)
 
 	return function head(description) {
@@ -54,7 +63,7 @@ export async function loadHead(folder) {
 				for (let j = 0; j < dimensions; j++) projected[j] += description[i] * part.projection[i * dimensions + j]
 			}
 			const sums = Array.from(part.averages)
-			for (let example = 0; example < examples; example++) {
+			for (let example = 0; example < part.examples; example++) {
 				let squares = 0
 				for (let j = 0; j < dimensions; j++) squares += (projected[j] - part.known[example * dimensions + j]) ** 2
 				const distance = part.gamma * Math.sqrt(squares)
