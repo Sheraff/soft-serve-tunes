@@ -37,7 +37,6 @@
     "chokidar": "^3.5.3",
     "classnames": "^2.3.2",
     "formidable": "^2.1.1",
-    "music-metadata": "^8.1.4",
     "next": "13.4.4",
     "next-auth": "^4.24.5",
     "onnxruntime-node": "1.31.1",

@@ -36,5 +36,6 @@ architecture.svg
 Dockerfile
 .dockerignore
 
-# fpcalc for macOS. The image is Linux.
+# Programs for macOS. The image is Linux.
 src/server/persistent/bin/fpcalc/fpcalc-darwin-*
+src/server/persistent/bin/bloodtag/bloodtag-darwin-*
