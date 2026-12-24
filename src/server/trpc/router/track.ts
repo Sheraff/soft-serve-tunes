@@ -9,6 +9,7 @@ import { socketServer } from "utils/typedWs/server"
 import { prisma } from "server/db/client"
 import { TRPCError } from "@trpc/server"
 import { TRACK_TRAITS, type TraitTarget, traitsSql } from "server/db/trackTraits"
+import { pickVariedTracks } from "server/db/variedTracks"
 
 export const zTrackTraits = z.enum(TRACK_TRAITS)
 
@@ -191,6 +192,9 @@ const like = protectedProcedure.input(z.object({
   return track
 })
 
+/** See `pickVariedTracks`, for each trait */
+const COST_PER_REPEAT = 0.02
+
 export async function getTracksByMultiTraitsWithTarget(
   traits: TraitTarget[],
   count: number,
@@ -199,6 +203,8 @@ export async function getTracksByMultiTraitsWithTarget(
   const tracks = await prisma.$queryRaw<{
     id: string
     name: string
+    simplified: string
+    distance: number
     artistId: string | null
     artistName: string | null
     albumId: string | null
@@ -207,6 +213,8 @@ export async function getTracksByMultiTraitsWithTarget(
     SELECT
       tracks.id as id,
       tracks.name as name,
+      tracks.simplified as simplified,
+      ${distance} as distance,
       artists.id as "artistId",
       artists.name as "artistName",
       albums.id as "albumId",
@@ -219,22 +227,23 @@ export async function getTracksByMultiTraitsWithTarget(
     WHERE ${isTrackClose}
     -- several tracks can be exactly on the target: without the hash, always the oldest would be chosen
     ORDER BY ${distance} ASC, md5(tracks.id)
-    LIMIT ${count}
+    -- a lot more than needed, because many can be by the same artists
+    LIMIT ${count * 40}
     ;
   `
 
-  return tracks.map((track) => ({
-    id: track.id,
-    name: track.name,
-    artist: track.artistId ? {
-      id: track.artistId,
-      name: track.artistName!,
-    } : null,
-    album: track.albumId ? {
-      id: track.albumId,
-      name: track.albumName!,
-    } : null,
+  const ranked = tracks.map(({ id, name, simplified, distance, artistId, artistName, albumId, albumName }) => ({
+    distance,
+    track: {
+      id,
+      name,
+      simplified,
+      artist: artistId ? { id: artistId, name: artistName! } : null,
+      album: albumId ? { id: albumId, name: albumName! } : null,
+    },
   }))
+  return pickVariedTracks(ranked, count, COST_PER_REPEAT * traits.length)
+    .map(({ id, name, artist, album }) => ({ id, name, artist, album }))
 }
 
 const byMultiTraits = protectedProcedure.input(z.object({
