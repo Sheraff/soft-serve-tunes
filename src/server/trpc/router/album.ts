@@ -242,7 +242,7 @@ const mostRecentAdd = publicProcedure.query(async ({ ctx }) => {
 })
 
 function getAlbumsByMultiTraitsWithTarget (traits: TraitTarget[]) {
-  const { distance, isCandidate } = traitsSql(traits)
+  const { distance, isLongEnough, isAlbumClose } = traitsSql(traits)
   return prisma.$queryRaw<{
     id: string
     name: string
@@ -254,8 +254,9 @@ function getAlbumsByMultiTraitsWithTarget (traits: TraitTarget[]) {
     INNER JOIN public."Track" tracks ON tracks.id = features."trackId"
     INNER JOIN public."File" files ON files."trackId" = tracks.id
     INNER JOIN public."Album" albums ON albums.id = tracks."albumId"
-    WHERE ${isCandidate}
+    WHERE ${isLongEnough}
     GROUP BY albums.id, albums.name
+    HAVING ${isAlbumClose}
     ORDER BY AVG(${distance}) ASC, md5(albums.id)
     LIMIT ${LISTS_SIZE}
     ;

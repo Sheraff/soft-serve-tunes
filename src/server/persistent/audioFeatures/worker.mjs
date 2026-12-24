@@ -6,7 +6,7 @@ import { loadHead } from "./head.mjs"
 /*
  * Process that measures one audio file at a time for ./index.ts, which starts
  * and stops it. Its argument is the model folder. Receives `{ path }`, answers
- * `{ features }`, `{ unreadable }` when the file is the problem, or `{ error }`.
+ * `{ features, vector }`, `{ unreadable }` when the file is the problem, or `{ error }`.
  */
 
 const MODEL_FOLDER = process.argv[2] ?? "model/audio-features"
@@ -24,8 +24,7 @@ const [encoder, head] = await Promise.all([
 
 process.on("message", async (/** @type {{ path: string }} */ { path }) => {
 	try {
-		const features = head(await describe(encoder, path))
-		process.send?.({ features })
+		process.send?.(head(await describe(encoder, path)))
 	} catch (e) {
 		const message = e instanceof Error ? e.message : String(e)
 		process.send?.(e instanceof UnreadableFile ? { unreadable: message } : { error: message })

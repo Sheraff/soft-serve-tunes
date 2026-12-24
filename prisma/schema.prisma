@@ -64,19 +64,16 @@ model Track {
   @@index([albumId], type: Hash)
 }
 
-/// Subjective measurements of how a track sounds, on the scales Spotify used for
-/// its "audio features". See "Audio features" in the README.
+/// How a track sounds, measured from its file by our own model. All values are
+/// null if there is no audio to measure in the file. See "Audio features" in the README.
 model TrackFeatures {
   trackId    String   @id
   track      Track    @relation(fields: [trackId], references: [id], onDelete: Cascade)
-  /// "spotify": copied from SpotifyTrack, from when Spotify still gave them
-  /// "audio": measured from the file by our own model
-  /// "failed": there is no audio to measure in the file, all values are null
-  source     String
-  /// Hash of the files of our model, null for "spotify". Measured again when it changes.
-  model      String?
+  /// Hash of the files of the model. Tracks are measured again when it changes.
+  model      String
   computedAt DateTime @default(now())
 
+  /// Subjective measurements between 0 and 1, on the scales of Spotify's "audio features"
   danceability     Float?
   energy           Float?
   speechiness      Float?
@@ -84,6 +81,9 @@ model TrackFeatures {
   instrumentalness Float?
   liveness         Float?
   valence          Float?
+
+  /// Tracks that sound alike have vectors with similar directions. A signed byte per number.
+  vector Bytes?
 }
 
 model UserTrack {

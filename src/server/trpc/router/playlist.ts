@@ -1,6 +1,7 @@
 import { router, publicProcedure, protectedProcedure } from "server/trpc/trpc"
 import { z } from "zod"
 import { getTracksByMultiTraitsWithTarget, zTrackTraits } from "./track"
+import { getSimilarTracks } from "server/db/similarTracks"
 import { TRPCError } from "@trpc/server"
 import extractPlaylistCredits from "client/db/useMakePlaylist/extractPlaylistCredits"
 import descriptionFromPlaylistCredits from "client/db/useMakePlaylist/descriptionFromPlaylistCredits"
@@ -80,32 +81,13 @@ const more = protectedProcedure.input(
     type: z.literal("by-similar-tracks"),
     trackIds: z.array(z.string()),
   })
-).mutation(async ({ input, ctx }) => {
+).mutation(async ({ input }) => {
   if (input.type === "by-similar-tracks") {
-    const features = await ctx.prisma.trackFeatures.aggregate({
-      where: { trackId: { in: input.trackIds } },
-      _avg: {
-        danceability: true,
-        energy: true,
-        valence: true,
-        acousticness: true,
-        instrumentalness: true,
-        liveness: true,
-        speechiness: true,
-      },
-    })
-    const entries = Object.entries(features._avg) as [keyof typeof features["_avg"], number | null][]
-    const traits = entries.reduce((traits, [trait, value]) => {
-      if (value !== null) {
-        traits.push({ trait, value })
-      }
-      return traits
-    }, [] as Parameters<typeof getTracksByMultiTraitsWithTarget>[0])
-    if (traits.length === 0) {
-      log("error", "empty", "trpc", "No traits found")
-      return []
+    const tracks = await getSimilarTracks(input.trackIds, 15)
+    if (tracks.length === 0) {
+      log("error", "empty", "trpc", "No similar tracks found")
     }
-    return await getTracksByMultiTraitsWithTarget(traits, 15, input.trackIds)
+    return tracks
   }
 })
 

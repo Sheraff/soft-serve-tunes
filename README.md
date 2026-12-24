@@ -53,17 +53,17 @@ queue. Metrics contain no file names, paths, IDs or tags.
 
 Every track has 7 subjective measurements between 0 and 1: danceability,
 energy, speechiness, acousticness, instrumentalness, liveness and valence.
-They are used to suggest tracks and albums, and to add similar tracks to a
-playlist. They used to come from Spotify's API, which doesn't give them
-anymore. Now the server measures them from the audio files, on the same scales.
+They are used to suggest tracks and albums. It also has a vector, which says
+more about how it sounds but not in words, to find similar tracks for a
+playlist. The 7 measurements used to come from Spotify's API, which doesn't
+give them anymore. Now the server measures them from the audio files, on the
+same scales. The old values are still in `SpotifyTrack`, but are not used.
 
-They are in the `TrackFeatures` table. Its `source` column says where the
-values come from: `spotify` (copied from `SpotifyTrack`), `audio` (measured
-by us) or `failed` (there is no audio to measure in the file). Spotify's values
-are not used when its recording is over 15 seconds longer or shorter than the file.
+They are in the `TrackFeatures` table. All values are null if there is no audio
+to measure in the file.
 
 - New tracks are measured when they are added. The others are after a cold
-  start, along with the copy of Spotify's old values.
+  start, which takes a few hours the first time.
 - It happens in a separate process with a low priority, one track at a time
   (`src/server/persistent/audioFeatures`). It stops after 30 seconds without
   work.
@@ -76,12 +76,13 @@ are not used when its recording is over 15 seconds longer or shorter than the fi
 
 The model is made of 3 files, which are not in this repository. `encoder.onnx`
 turns 10 seconds of audio into numbers that describe it. It comes from
-[Essentia's MAEST](https://essentia.upf.edu/models.html), for non-commercial
-use only. `head.json` and `head.bin` turn the descriptions of 14 parts of a track into our 7 measurements,
-and are trained on the tracks of the library that Spotify had measured. The
-scripts and data that made them are kept privately with the model, and are not
-needed to run the app. The `model` column has a hash of these files: after
-changing them, restart the app and it measures tracks again.
+[Essentia's MAEST](https://essentia.upf.edu/models.html), for non-commercial use
+only. `head.json` and `head.bin` turn the descriptions of 14 parts of a track
+into our 7 measurements and the vector, and are trained on the tracks of the
+library that Spotify had measured. The scripts and data that made them are kept
+privately with the model, and are not needed to run the app. The `model` column
+has a hash of these files: after changing them, restart the app and it measures
+tracks again.
 
 `npm test` checks this part of the app. It needs `ffmpeg`, and the model for one of the tests.
 

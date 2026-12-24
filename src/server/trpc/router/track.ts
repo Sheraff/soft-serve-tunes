@@ -8,7 +8,6 @@ import retryable from "utils/retryable"
 import { socketServer } from "utils/typedWs/server"
 import { prisma } from "server/db/client"
 import { TRPCError } from "@trpc/server"
-import { Prisma } from "@prisma/client"
 import { TRACK_TRAITS, type TraitTarget, traitsSql } from "server/db/trackTraits"
 
 export const zTrackTraits = z.enum(TRACK_TRAITS)
@@ -195,9 +194,8 @@ const like = protectedProcedure.input(z.object({
 export async function getTracksByMultiTraitsWithTarget(
   traits: TraitTarget[],
   count: number,
-  excludeIds: string[] = [],
 ) {
-  const { distance, isCandidate } = traitsSql(traits)
+  const { distance, isTrackClose } = traitsSql(traits)
   const tracks = await prisma.$queryRaw<{
     id: string
     name: string
@@ -218,12 +216,8 @@ export async function getTracksByMultiTraitsWithTarget(
     INNER JOIN public."File" files ON files."trackId" = tracks.id
     LEFT JOIN public."Artist" artists ON artists.id = tracks."artistId"
     LEFT JOIN public."Album" albums ON albums.id = tracks."albumId"
-    WHERE ${isCandidate}
-    ${excludeIds.length
-      ? Prisma.sql`AND tracks.id NOT IN (${Prisma.join(excludeIds)})`
-      : Prisma.empty
-    }
-    -- many tracks have an instrumentalness of 0: without the hash, always the oldest would be chosen
+    WHERE ${isTrackClose}
+    -- several tracks can be exactly on the target: without the hash, always the oldest would be chosen
     ORDER BY ${distance} ASC, md5(tracks.id)
     LIMIT ${count}
     ;

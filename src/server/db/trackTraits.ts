@@ -16,11 +16,17 @@ export type TrackFeatureValues = Record<TrackTrait, number>
 export type TraitTarget = { trait: TrackTrait, value: number | string }
 
 /** Shorter tracks (intros, skits) are not worth suggesting */
-const MIN_DURATION_SECONDS = 30
+export const MIN_DURATION_SECONDS = 30
+
+/** Every trait has to be this close to its target */
+const MAX_DISTANCE = 0.5
+/** With fewer tracks than this, an album says too little about how it sounds */
+const MIN_ALBUM_TRACKS = 3
 
 /**
- * SQL pieces to rank tracks by how close they are to a target on every trait.
- * For a query in which `features` is "TrackFeatures" and `files` is "File".
+ * SQL pieces to rank tracks, or albums, by how close they are to a target on
+ * every trait. For a query in which `features` is "TrackFeatures" and `files`
+ * is "File".
  */
 export function traitsSql(traits: TraitTarget[]) {
 	if (traits.length === 0) {
@@ -34,9 +40,15 @@ export function traitsSql(traits: TraitTarget[]) {
 		// sent as text, because Prisma sends whole numbers as integers, which Postgres refuses to read as floats
 		return Prisma.sql`ABS(${String(target)}::text::float8 - features.${Prisma.raw(`"${trait}"`)})`
 	})
+	const distance = Prisma.sql`(${Prisma.join(distances, " + ")})`
+	const max = Prisma.raw(String(MAX_DISTANCE))
+	const isLongEnough = Prisma.sql`files."duration" > ${Prisma.raw(String(MIN_DURATION_SECONDS))}`
 	return {
-		distance: Prisma.sql`(${Prisma.join(distances, " + ")})`,
-		// a missing value makes its distance NULL, which is not < 0.5 either
-		isCandidate: Prisma.sql`(files."duration" > ${Prisma.raw(String(MIN_DURATION_SECONDS))} AND ${Prisma.join(distances.map(distance => Prisma.sql`${distance} < 0.5`), " AND ")})`,
+		distance,
+		isLongEnough,
+		/** for `WHERE`. A missing value makes its distance NULL, which is not close either. */
+		isTrackClose: Prisma.sql`(${isLongEnough} AND ${Prisma.join(distances.map(distance => Prisma.sql`${distance} < ${max}`), " AND ")})`,
+		/** for `HAVING`, when tracks are grouped by album: all of them count, not only the close ones */
+		isAlbumClose: Prisma.sql`(COUNT(${distance}) >= ${Prisma.raw(String(MIN_ALBUM_TRACKS))} AND ${Prisma.join(distances.map(distance => Prisma.sql`AVG(${distance}) < ${max}`), " AND ")})`,
 	}
 }

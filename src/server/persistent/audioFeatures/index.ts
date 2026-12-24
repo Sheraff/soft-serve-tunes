@@ -2,7 +2,6 @@ import { type ChildProcess, fork } from "node:child_process"
 import { createHash } from "node:crypto"
 import { createReadStream, existsSync } from "node:fs"
 import { join, resolve as resolvePath } from "node:path"
-import { Prisma } from "@prisma/client"
 import { env } from "env/server.mjs"
 import { prisma } from "server/db/client"
 import { TRACK_TRAITS, type TrackFeatureValues } from "server/db/trackTraits"
@@ -30,21 +29,16 @@ const MODEL_FILES = ["encoder.onnx", "head.json", "head.bin"]
 const TRACK_TIMEOUT = 5 * 60_000
 /** How long to wait for other tracks before stopping the worker, and telling the clients about the new values */
 const IDLE_TIMEOUT = 30_000
+/** During a long run, tell the clients about the new values this often */
+const NEWS_INTERVAL = 10 * 60_000
 /** For problems that don't come from the track itself */
 const MAX_ATTEMPTS = 3
 /** After this many problems in a row, the other tracks would not work either (no ffmpeg, damaged model, no memory...) */
 const MAX_CONSECUTIVE_PROBLEMS = 3
 
-/**
- * Spotify was asked about the closest match it had, which can be another
- * recording. Lengths that differ more than this tell that it was. The model
- * is not trained on these tracks either.
- */
-const MAX_SECONDS_FROM_SPOTIFY = 15
-
 export type WorkerRequest = { path: string }
 export type WorkerResponse =
-	| { features: TrackFeatureValues }
+	| { features: TrackFeatureValues, vector: number[] }
 	/** there is no audio to measure in this file, trying again is useless */
 	| { unreadable: string }
 	/** anything else, which says nothing about the file */
@@ -85,7 +79,7 @@ class AudioFeatures {
 		else this.#run()
 	}
 
-	/** Find every track without up-to-date values, and measure those that Spotify's old values don't cover. */
+	/** Measure all tracks that don't have up-to-date values. */
 	backfill() {
 		this.#backfill ||= this.#findMissing()
 			.catch((e) => {
@@ -99,30 +93,6 @@ class AudioFeatures {
 	}
 
 	async #findMissing() {
-		// Spotify answered with 0 everywhere for tracks it could not analyse
-		const copied = await prisma.$executeRaw`
-			INSERT INTO public."TrackFeatures" (
-				"trackId", source, danceability, energy, speechiness, acousticness, instrumentalness, liveness, valence
-			)
-			SELECT
-				spotify."trackId", 'spotify', danceability, energy, speechiness, acousticness, instrumentalness, liveness, valence
-			FROM public."SpotifyTrack" spotify
-			INNER JOIN public."File" files ON files."trackId" = spotify."trackId"
-			WHERE ABS(files.duration - spotify."durationMs" / 1000.0) <= ${Prisma.raw(String(MAX_SECONDS_FROM_SPOTIFY))}
-				AND danceability > 0
-				AND energy IS NOT NULL
-				AND speechiness IS NOT NULL
-				AND acousticness IS NOT NULL
-				AND instrumentalness IS NOT NULL
-				AND liveness IS NOT NULL
-				AND valence IS NOT NULL
-			ON CONFLICT ("trackId") DO NOTHING
-		`
-		if (copied) {
-			log("event", "event", "features", `copied Spotify's audio features of ${copied} tracks`)
-			this.#hasNews = true
-			this.#notify()
-		}
 		const model = await this.#getModel()
 		if (!model) return
 		const missing = await prisma.track.findMany({
@@ -130,7 +100,7 @@ class AudioFeatures {
 				file: { isNot: null },
 				OR: [
 					{ features: { is: null } },
-					{ features: { is: { source: { not: "spotify" }, OR: [{ model: null }, { model: { not: model } }] } } },
+					{ features: { is: { model: { not: model } } } },
 				],
 			},
 			orderBy: { createdAt: "desc" },
@@ -168,6 +138,7 @@ class AudioFeatures {
 		const attempts = new Map<string, number>()
 		let problems = 0
 		let measured = 0
+		let lastNews = Date.now()
 		// a Set iterates in insertion order, and also over what is added during the loop
 		for (const trackId of this.#pending) {
 			this.#pending.delete(trackId)
@@ -177,6 +148,10 @@ class AudioFeatures {
 				if (result === "measured") measured++
 				this.#hasNews = true
 				problems = 0
+				if (Date.now() - lastNews > NEWS_INTERVAL) {
+					lastNews = Date.now()
+					this.#notify()
+				}
 			} catch (e) {
 				log("error", "error", "features", `could not measure track ${trackId}`)
 				console.error(e)
@@ -202,12 +177,12 @@ class AudioFeatures {
 			where: { id: trackId },
 			select: {
 				file: { select: { path: true } },
-				features: { select: { source: true, model: true } },
+				features: { select: { model: true } },
 			},
 		}))
 		// the track might have been removed, or measured, while it was waiting
 		if (!track?.file) return "skipped"
-		if (track.features && (track.features.source === "spotify" || track.features.model === model)) return "skipped"
+		if (track.features?.model === model) return "skipped"
 
 		const path = join(env.NEXT_PUBLIC_MUSIC_LIBRARY_FOLDER, track.file.path)
 		// probably being moved: the next backfill will find it again
@@ -223,16 +198,15 @@ class AudioFeatures {
 			: Object.fromEntries(TRACK_TRAITS.map(trait => [trait, null]))
 		const data = {
 			...values,
-			source: isMeasured ? "audio" : "failed",
+			vector: isMeasured ? Buffer.from(Int8Array.from(response.vector).buffer) : null,
 			model,
 			computedAt: new Date(),
 		}
 		await retryable(async () => {
 			// not an upsert: it would throw if the track was removed in the meantime
-			const { count } = await prisma.trackFeatures.updateMany({ where: { trackId, source: { not: "spotify" } }, data })
+			const { count } = await prisma.trackFeatures.updateMany({ where: { trackId }, data })
 			if (count || !(await prisma.track.count({ where: { id: trackId } }))) return
-			// skipped if Spotify's values were copied in the meantime
-			await prisma.trackFeatures.createMany({ data: { ...data, trackId }, skipDuplicates: true })
+			await prisma.trackFeatures.create({ data: { ...data, trackId } })
 		})
 		return isMeasured ? "measured" : "unreadable"
 	}
