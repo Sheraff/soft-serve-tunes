@@ -17,7 +17,7 @@ WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 
 FROM base AS build
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json .npmrc ./
 # `npm ci` ends with `prisma generate`, which reads the schema.
 COPY prisma/schema.prisma prisma/schema.prisma
 RUN npm ci

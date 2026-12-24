@@ -1,5 +1,5 @@
 import { useRef, useState, useEffect, type RefObject } from "react"
-import { createWorkerMatcher } from "utils/bloodhound/client"
+import { createWorkerMatcher } from "@sheraff/bloodhound/worker"
 
 /**
  * The items of `dataList` that are most like what is in an input, best first.
