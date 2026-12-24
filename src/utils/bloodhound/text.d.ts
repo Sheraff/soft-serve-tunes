@@ -8,8 +8,13 @@ export type Options<T> = {
     })[];
     /** The most results that a search can return: 12 if not given. */
     limit?: number;
-    /** The lowest score of a result, from 0 to 1: 0.2 if not given. */
+    /** The lowest score of a match, from 0 to 1: 0.2 if not given. */
     threshold?: number;
+    /**
+     * Whether to add what is least different when there are fewer matches than `limit`, so that there are always as many results if
+     * the list has them. Those come after all matches, and their scores are below the threshold.
+     */
+    fill?: boolean;
 };
 /** The text of a list, which is all that a matcher needs of it. */
 export type Source = {
@@ -20,9 +25,10 @@ export type Source = {
     weights: number[];
     threshold: number;
     limit: number;
+    fill: boolean;
 };
 export declare const PERFECT = 1000000;
-export declare function extract<T>(list: Iterable<T>, { keys, limit, threshold }: Options<T>): Source;
+export declare function extract<T>(list: Iterable<T>, { keys, limit, threshold, fill }: Options<T>): Source;
 /**
  * Text without what people leave out when they type: diacritics, case, and variants such as `ﬁ` and `Ａ`.
  *

@@ -1,13 +1,10 @@
 import { useRef, useState, useEffect, type RefObject } from "react"
 import { createWorkerMatcher } from "utils/bloodhound/client"
 
-/** What the list is until there is a first answer, or while the input is empty. */
-export const notSearched: never[] = []
-
 /**
  * The items of `dataList` that are most like what is in an input, best first.
  *
- * With a `size`, items that are nothing like it are left out. Without one, they are all there, after the others.
+ * There are always `size` of them (or all, without a `size`): after those that match come the least different ones.
  */
 export default function useAsyncInputStringDistance<
 	T extends { name: string },
@@ -28,7 +25,7 @@ export default function useAsyncInputStringDistance<
 }): TSelected {
 	const [list, setList] = useState<TSelected>(() => select
 		? select([])
-		: notSearched as unknown as TSelected
+		: [] as unknown as TSelected
 	)
 
 	// these refs to avoid re-running useEffects
@@ -47,7 +44,7 @@ export default function useAsyncInputStringDistance<
 		// matches are places in this list, and some users of this sort `dataList` in place
 		const items = dataList.slice()
 		const matcher = items.length
-			? createWorkerMatcher(items, { keys: keyList.split(","), limit: size })
+			? createWorkerMatcher(items, { keys: keyList.split(","), limit: size, fill: true })
 			: null
 
 		let lastInputValue: string
@@ -56,19 +53,14 @@ export default function useAsyncInputStringDistance<
 			if (value && lastInputValue === value) return
 			lastInputValue = value
 			if (!value) {
-				show(notSearched)
+				show([])
 				return
 			}
 			try {
 				const matches = await matcher?.search(value)
 				// there is a newer search, or the input was emptied, or this list isn't used anymore
 				if (!matches || lastInputValue !== value) return
-				const found = matches.map(({ index }) => items[index]!)
-				if (size === Infinity) {
-					const indices = new Set(matches.map(({ index }) => index))
-					found.push(...items.filter((_, i) => !indices.has(i)))
-				}
-				show(found)
+				show(matches.map(({ index }) => items[index]!))
 			} catch (error) {
 				console.error("Search failed", error)
 			}

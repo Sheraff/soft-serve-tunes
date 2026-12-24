@@ -22,7 +22,7 @@ function read(value, path, at, text) {
     const string = String(value);
     return text + (CONTROLS.test(string) ? string.replaceAll(CONTROLS_ALL, " ") : string) + VALUE_END;
 }
-export function extract(list, { keys = [""], limit = 12, threshold = 0.2 }) {
+export function extract(list, { keys = [""], limit = 12, threshold = 0.2, fill = false }) {
     if (!keys.length || keys.length > 255)
         throw new RangeError("There have to be between 1 and 255 keys");
     if (!(limit > 0))
@@ -57,6 +57,7 @@ export function extract(list, { keys = [""], limit = 12, threshold = 0.2 }) {
         weights: fields.map(field => Math.round(field.weight * PERFECT)),
         threshold: Math.max(1, Math.round(threshold * PERFECT)),
         limit: Math.max(1, Math.min(Math.ceil(limit), count)),
+        fill,
     };
 }
 const FOREIGN = /[^\0-\x7f]+/g;
