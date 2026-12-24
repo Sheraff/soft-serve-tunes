@@ -8,6 +8,7 @@ import { unlink } from "node:fs/promises"
 import log from "utils/logger"
 import retryable from "utils/retryable"
 import { socketServer } from "utils/typedWs/server"
+import { audioFeatures } from "server/persistent/audioFeatures"
 import { recordAttempt, serveQueues, setWatcherState, type WatcherResult } from "server/persistent/metrics"
 
 type MapValueType<A> = A extends Map<string, infer V> ? V : never
@@ -204,10 +205,13 @@ class MyWatcher {
 		if (removed && added) {
 			const dbIno = BigInt(ino)
 			const addedRelative = relative(env.NEXT_PUBLIC_MUSIC_LIBRARY_FOLDER, added)
-			await prisma.file.update({
+			const { trackId } = await prisma.file.update({
 				where: { ino: dbIno },
 				data: { path: addedRelative },
+				select: { trackId: true },
 			})
+			// it is skipped if its turn comes during the move
+			audioFeatures.enqueue(trackId)
 			log("event", "event", "fswatcher", `file move ${added} (from ${dirname(relative(dirname(added), removed))})`)
 			return "success"
 		} else if (removed) {

@@ -13,7 +13,8 @@ export function useMakePlaylist () {
 		name: string,
 	) => {
 		const list = await trpcClient.playlist.generate.fetch(params)
-		if (!list) return
+		// don't replace the current playlist by an empty one
+		if (!list?.length) return
 		return await makePlaylist(trpcClient, list, name)
 	}, [trpcClient])
 }

@@ -13,6 +13,10 @@ build
 .env*
 *.pem
 
+# The model of the audio features. The image is public, the model is not ours
+# to publish: it is mounted when the container starts.
+model
+
 # Local databases and logs.
 prisma/*.sqlite
 prisma/*.sqlite-journal
@@ -23,6 +27,7 @@ core
 .git
 .github
 .vscode
+test
 .DS_Store
 favicon.ai
 favicon.png
@@ -31,5 +36,6 @@ architecture.svg
 Dockerfile
 .dockerignore
 
-# fpcalc for macOS. The image is Linux.
+# Programs for macOS. The image is Linux.
 src/server/persistent/bin/fpcalc/fpcalc-darwin-*
+src/server/persistent/bin/bloodtag/bloodtag-darwin-*

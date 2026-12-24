@@ -23,7 +23,7 @@ const router = {
 		return data
 	},
 	metrics(data: {
-		type: "listen-count" | "likes",
+		type: "listen-count" | "likes" | "features",
 	}) {
 		return data
 	},

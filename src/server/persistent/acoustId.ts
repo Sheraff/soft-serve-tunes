@@ -3,7 +3,7 @@ import { env } from "env/server.mjs"
 import Queue from "utils/Queue"
 import { z } from "zod"
 import { dirname, join, relative } from "node:path"
-import { IAudioMetadata } from "music-metadata"
+import type { AudioMetadata } from "server/persistent/bloodtag"
 import similarStrings from "utils/similarStrings"
 import log from "utils/logger"
 import { notArtistName } from "server/db/createTrack"
@@ -180,7 +180,7 @@ class AcoustId {
 		this.#musicBrainz = new MusicBrainz()
 	}
 
-	async identify(absolutePath: string, metadata: Pick<IAudioMetadata, "common" | "format">, retry?: number): Promise<AugmentedResult | null> {
+	async identify(absolutePath: string, metadata: Pick<AudioMetadata, "common" | "format">, retry?: number): Promise<AugmentedResult | null> {
 		log("info", "fetch", "acoustid", `${metadata.common.title} (${absolutePath})`)
 		const fingerprint = await this.#fingerprintFile(absolutePath, retry)
 		let data: z.infer<typeof acoustiIdLookupSchema>
@@ -335,7 +335,7 @@ class AcoustId {
 		return AcoustId.SUBTYPE_PRIORITY.hasOwnProperty(type)
 	}
 
-	async #pick(results: z.infer<typeof acoustiIdLookupSchema>["results"], metadata: Pick<IAudioMetadata, "common" | "format">) {
+	async #pick(results: z.infer<typeof acoustiIdLookupSchema>["results"], metadata: Pick<AudioMetadata, "common" | "format">) {
 		if (results.length === 0) {
 			log("warn", "404", "acoustid", `No match obtained for ${metadata.common.title}`)
 			return null
@@ -611,7 +611,7 @@ class AcoustId {
 	}
 
 	// handle cases where there is a single track whose main artist is not that of the rest of the album
-	async #reorderArtist(result: Omit<z.infer<typeof acoustIdRecordingSchema>, "releasegroups"> & { album?: z.infer<typeof acoustIdReleasegroupSchema> } & { score: number }, metadata: Pick<IAudioMetadata, "common" | "format">) {
+	async #reorderArtist(result: Omit<z.infer<typeof acoustIdRecordingSchema>, "releasegroups"> & { album?: z.infer<typeof acoustIdReleasegroupSchema> } & { score: number }, metadata: Pick<AudioMetadata, "common" | "format">) {
 		if (!result.artists || result.artists.length <= 1) {
 			return
 		}
