@@ -51,13 +51,14 @@ queue. Metrics contain no file names, paths, IDs or tags.
 
 ## Audio features
 
-Every track has 7 subjective measurements between 0 and 1: danceability,
-energy, speechiness, acousticness, instrumentalness, liveness and valence.
-They are used to suggest tracks and albums. It also has a vector, which says
-more about how it sounds but not in words, to find similar tracks for a
-playlist. The 7 measurements used to come from Spotify's API, which doesn't
-give them anymore. Now the server measures them from the audio files, on the
-same scales. The old values are still in `SpotifyTrack`, but are not used.
+Every track has 7 subjective measurements between 0 and 1: danceability, energy,
+speechiness, acousticness, instrumentalness, liveness and valence. They are used
+to suggest tracks and albums. It also has a vector, which says more about how it
+sounds but not in words. Similar tracks for a playlist are found with it: what
+the tracks of the playlist have in common counts more than what they disagree
+on. The 7 measurements used to come from Spotify's API, which doesn't give them
+anymore. Now the server measures them from the audio files, on the same scales.
+The old values are still in `SpotifyTrack`, but are not used.
 
 They are in the `TrackFeatures` table. All values are null if there is no audio
 to measure in the file.

@@ -8,11 +8,14 @@ import { MIN_DURATION_SECONDS } from "server/db/trackTraits"
  * the 7 traits: the instruments, the voice, the genre...
  */
 
-/** Playlists are often a mix: what matters is to be close to some of the seeds, not to their average */
-const CLOSEST_SEEDS = 3
-/** Every candidate is compared with every seed, which would block the server with a playlist of a thousand tracks */
-const MAX_SEEDS = 50
-/** Otherwise a mixed playlist can get a whole album of the artist whose songs are the most alike */
+/**
+ * What the seeds have in common counts more than what they disagree on. This
+ * limits how much, compared to how varied the library is: with 0.3, up to 4
+ * times more than something on which the seeds are as varied as the library.
+ * Lower is better for playlists that are a mix, higher for a single theme.
+ */
+const MIN_VARIANCE = 0.3
+/** Otherwise a playlist can get a whole album of the same artist */
 const MAX_PER_ARTIST = 3
 
 /** The vector as it is stored (a signed byte per number), with a length of 1 */
@@ -22,27 +25,32 @@ function readVector(bytes: Buffer) {
 	return vector.map(value => value / length)
 }
 
-function dotProduct(a: Float32Array, b: Float32Array) {
-	let sum = 0
-	for (let i = 0; i < a.length; i++) sum += a[i]! * b[i]!
-	return sum
+/** Average and variance of each number of the vectors */
+function getSpread(vectors: Float32Array[]) {
+	const size = vectors[0]?.length ?? 0
+	const average = new Float64Array(size)
+	const variance = new Float64Array(size)
+	for (const vector of vectors) {
+		for (let i = 0; i < size; i++) average[i] += vector[i]! / vectors.length
+	}
+	for (const vector of vectors) {
+		for (let i = 0; i < size; i++) variance[i] += (vector[i]! - average[i]!) ** 2 / vectors.length
+	}
+	return { average, variance }
 }
 
 /** @returns tracks from the most similar, without the seeds. None if the seeds have not been measured yet. */
 export async function getSimilarTracks(seedIds: string[], count: number) {
-	const allSeeds = await prisma.trackFeatures.findMany({
+	const seeds = await prisma.trackFeatures.findMany({
 		where: { trackId: { in: seedIds }, vector: { not: null } },
 		select: { model: true, vector: true, track: { select: { simplified: true, artistId: true } } },
 	})
-	if (!allSeeds.length) return []
+	if (!seeds.length) return []
 	// vectors made by different versions of the model cannot be compared
-	const { model } = allSeeds[0]!
-	const step = Math.max(1, allSeeds.length / MAX_SEEDS)
-	const seeds = Array.from({ length: Math.min(allSeeds.length, MAX_SEEDS) }, (_, i) => allSeeds[Math.floor(i * step)]!)
-		.filter(seed => seed.model === model)
-		.map(seed => readVector(seed.vector!))
+	const { model } = seeds[0]!
+	const playlist = getSpread(seeds.filter(seed => seed.model === model).map(seed => readVector(seed.vector!)))
 
-	const candidates = await prisma.trackFeatures.findMany({
+	const candidates = (await prisma.trackFeatures.findMany({
 		where: {
 			model,
 			vector: { not: null },
@@ -50,14 +58,17 @@ export async function getSimilarTracks(seedIds: string[], count: number) {
 			track: { file: { is: { duration: { gt: MIN_DURATION_SECONDS } } } },
 		},
 		select: { trackId: true, vector: true },
-	})
+	})).map(({ trackId, vector }) => ({ trackId, vector: readVector(vector!) }))
+	const library = getSpread(candidates.map(({ vector }) => vector))
+	const weights = library.variance.map((variance, i) => variance / (playlist.variance[i]! + MIN_VARIANCE * variance) || 0)
+
 	const ranked = candidates
 		.map(({ trackId, vector }) => {
-			const candidate = readVector(vector!)
-			const closest = seeds.map(seed => dotProduct(seed, candidate)).sort((a, b) => b - a).slice(0, CLOSEST_SEEDS)
-			return { trackId, similarity: closest.reduce((sum, value) => sum + value, 0) / closest.length }
+			let distance = 0
+			for (let i = 0; i < weights.length; i++) distance += weights[i]! * (vector[i]! - playlist.average[i]!) ** 2
+			return { trackId, distance }
 		})
-		.sort((a, b) => b.similarity - a.similarity)
+		.sort((a, b) => a.distance - b.distance)
 		// a lot more than needed, because many are left out below
 		.slice(0, count * 20)
 
@@ -72,9 +83,9 @@ export async function getSimilarTracks(seedIds: string[], count: number) {
 		},
 	})
 	const byId = new Map(tracks.map(track => [track.id, track]))
-	// nothing sounds more like a song than the same song on another album
 	const perArtist = new Map<string, number>()
-	const songs = new Set(allSeeds.map(({ track }) => `${track.artistId} ${track.simplified}`))
+	// nothing sounds more like a song than the same song on another album
+	const songs = new Set(seeds.map(({ track }) => `${track.artistId} ${track.simplified}`))
 	return ranked
 		.flatMap(({ trackId }) => {
 			const track = byId.get(trackId)
