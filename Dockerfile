@@ -1,6 +1,6 @@
 # The image the app runs from: the built Next.js app, the packages it loads
-# when it runs, and the fpcalc and bloodtag binaries. No setting that is secret is in it:
-# those arrive in /app/.env when the container starts.
+# when it runs, and the fpcalc, ffmpeg and bloodtag binaries. No setting that is
+# secret is in it: those arrive in /app/.env when the container starts.
 #
 # Debian, not Alpine: Prisma's engine and sharp's binaries are the glibc ones.
 # Node 26 is what the app runs on today; package.json still says 20.
@@ -16,7 +16,13 @@ RUN apt-get update \
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 
+# A build of ffmpeg in a single file, which the app starts to read the sound of
+# a track. Debian's package brings 220 others, 470 MB in total.
+FROM docker.io/mwader/static-ffmpeg:9.1-1@sha256:52d9dd0ea1d6521e6205634f27bb187860b1c5a4bb8f7f1279aded27184ae138 AS ffmpeg
+
 FROM base AS build
+# onnxruntime-node would otherwise download its version for Nvidia cards.
+ENV ONNXRUNTIME_NODE_INSTALL=skip
 COPY package.json package-lock.json ./
 # `npm ci` ends with `prisma generate`, which reads the schema.
 COPY prisma/schema.prisma prisma/schema.prisma
@@ -58,9 +64,14 @@ RUN DATABASE_URL=postgresql://placeholder:placeholder@localhost:5432/placeholder
 # Leave only the packages the running app loads. The generated Prisma client
 # (node_modules/.prisma) stays, and so does the prisma command: the client
 # names it as a companion package. Next's compiler (two builds of it, 250 MB)
-# is only used by `next build` and `next dev`.
+# is only used by `next build` and `next dev`. onnxruntime-node comes with its
+# builds for all systems and processors.
 RUN npm prune --omit=dev \
-	&& rm -rf node_modules/@next/swc-*
+	&& rm -rf node_modules/@next/swc-* \
+		node_modules/onnxruntime-node/bin/napi-v*/darwin \
+		node_modules/onnxruntime-node/bin/napi-v*/win32 \
+	&& find node_modules/onnxruntime-node/bin/napi-v*/linux -mindepth 1 -maxdepth 1 \
+		! -name "$(node -p process.arch)" -exec rm -rf {} +
 
 FROM base
 ENV NODE_ENV=production
@@ -83,6 +94,12 @@ COPY prisma/schema.prisma ./prisma/schema.prisma
 # fpcalc, which the app starts to fingerprint a track, and bloodtag, which it
 # starts to read its tags. Looked for at this exact path.
 COPY src/server/persistent/bin ./src/server/persistent/bin
+# The process that measures audio features, which the app starts from its source
+# files. The model that it needs is not in the image: mount its folder on
+# /app/model/audio-features. Without it the app works, but doesn't measure
+# tracks. See "Audio features" in the README.
+COPY src/server/persistent/audioFeatures ./src/server/persistent/audioFeatures
+COPY --from=ffmpeg /ffmpeg /usr/local/bin/ffmpeg
 
 USER node
 # Web. The WebSocket server listens on the port that WEBSOCKET_SERVER_PORT in

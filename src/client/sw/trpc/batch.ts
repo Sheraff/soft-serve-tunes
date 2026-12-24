@@ -60,13 +60,14 @@ async function processBatch() {
 		const lazyCount = Math.min(batchLazyList.length, maxItems - priorityCount)
 		for (let i = 0; i < lazyCount; i++) {
 			const item = batchLazyList.pop()!
-			items.push(item)
-			if (i !== 0) {
+			// lazy items come after the priority ones, in the same batch
+			const index = items.push(item) - 1
+			if (index !== 0) {
 				endpoints += ','
 				input += ','
 			}
 			endpoints += item.endpoint
-			input += '"' + i + '":' + item.input
+			input += '"' + index + '":' + item.input
 			maxed = input.length + endpoints.length > 2000
 			if (maxed) {
 				break
