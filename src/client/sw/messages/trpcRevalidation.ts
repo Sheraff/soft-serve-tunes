@@ -49,14 +49,14 @@ export default function trpcRevalidation<
 }
 
 /** For when we don't know which params were used: revalidate all those that are in the cache */
-async function trpcRevalidationOfAllParams<TRouteKey extends AllRoutes>(key: TRouteKey) {
+async function trpcRevalidationOfAllParams(keys: AllRoutes[]) {
 	const cache = await caches.open(CACHES.trpc)
 	const requests = await cache.keys()
 	for (const request of requests) {
 		const url = new URL(request.url)
-		if (url.pathname !== `/api/trpc/${key.join(".")}`) continue
+		const key = keys.find(key => url.pathname === `/api/trpc/${key.join(".")}`)
 		const input = url.searchParams.get("input")
-		if (input) trpcRevalidation({ key, params: deserialize(JSON.parse(input)) })
+		if (key && input) trpcRevalidation({ key, params: deserialize(JSON.parse(input)) })
 	}
 }
 
@@ -137,9 +137,11 @@ workerSocketClient.metrics.subscribe({
 			trpcRevalidation({ key: ["album", "mostFav"] })
 			trpcRevalidation({ key: ["genre", "mostFav"] })
 		} else if (type === "features") {
-			trpcRevalidationOfAllParams(["track", "byMultiTraits"])
-			trpcRevalidationOfAllParams(["album", "byMultiTraits"])
-			trpcRevalidationOfAllParams(["playlist", "generate"])
+			trpcRevalidationOfAllParams([
+				["track", "byMultiTraits"],
+				["album", "byMultiTraits"],
+				["playlist", "generate"],
+			])
 		}
 	}
 })

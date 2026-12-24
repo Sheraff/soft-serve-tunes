@@ -185,6 +185,7 @@ class AudioFeatures {
 				const attempt = (attempts.get(trackId) ?? 0) + 1
 				attempts.set(trackId, attempt)
 				if (attempt < MAX_ATTEMPTS) this.#pending.add(trackId)
+				else this.#gaveUp = true
 				if (++problems >= MAX_CONSECUTIVE_PROBLEMS) {
 					log("error", "error", "features", `giving up on ${this.#pending.size} tracks until the next start or added track, ${problems} problems in a row`)
 					this.#pending.clear()

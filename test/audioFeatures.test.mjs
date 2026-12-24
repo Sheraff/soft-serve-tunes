@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { execFileSync, fork } from "node:child_process"
 import { once } from "node:events"
 import { existsSync } from "node:fs"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
@@ -36,7 +36,10 @@ before(async () => {
 
 after(() => rm(folder, { recursive: true, force: true }))
 
-/** @param {() => Promise<unknown>} callback */
+/**
+ * With only `folder` on the PATH, and maybe a program that takes the place of ffmpeg
+ * @param {() => Promise<unknown>} callback
+ */
 async function withoutFfmpeg(callback) {
 	const { PATH } = process.env
 	process.env.PATH = folder
@@ -101,6 +104,11 @@ test("only the file is blamed for what comes from the file", async () => {
 		await assert.rejects(decode(music), isNotTheFile)
 		await assert.rejects(decode(text), isNotTheFile)
 		await assert.rejects(checkDecoder())
+		// like when there is no memory left
+		await writeFile(join(folder, "ffmpeg"), "#!/bin/sh\necho Cannot allocate memory >&2\nexit 244\n")
+		await chmod(join(folder, "ffmpeg"), 0o755)
+		await assert.rejects(decode(music), isNotTheFile)
+		await rm(join(folder, "ffmpeg"))
 	})
 })
 

@@ -34,6 +34,13 @@ const MEL_SCALE = 2 * 1.268292820667291
 
 const INT_16 = 32768
 
+/**
+ * Exit codes of ffmpeg when the file is the problem: none, only errors while
+ * decoding, invalid data, and no audio in the file. Any other (no memory,
+ * missing library...) could happen with a good file.
+ */
+const FILE_EXIT_CODES = [0, 69, 183, 234]
+
 /** The problem is the file itself, any other error could happen with all files */
 export class UnreadableFile extends Error { }
 
@@ -47,9 +54,10 @@ export async function checkDecoder() {
  * @returns {Promise<Float32Array>} mono samples at SAMPLE_RATE
  */
 export async function decode(path) {
-	const { bytes, errors } = await runDecoder(path)
+	const { bytes, errors, code } = await runDecoder(path)
 	const samples = new Float32Array(bytes.length >> 1)
 	if (samples.length < MIN_SECONDS * SAMPLE_RATE) {
+		if (!FILE_EXIT_CODES.includes(code)) throw new Error(`ffmpeg failed with code ${code}. ${errors.slice(0, 300)}`.trim())
 		// throws if the disk is the problem
 		for await (const _ of createReadStream(path));
 		throw new UnreadableFile(`only ${(samples.length / SAMPLE_RATE).toFixed(1)}s of audio could be read. ${errors.slice(0, 300)}`.trim())
@@ -60,7 +68,7 @@ export async function decode(path) {
 
 /**
  * @param {string} path
- * @returns {Promise<{ bytes: Buffer, errors: string }>}
+ * @returns {Promise<{ bytes: Buffer, errors: string, code: number }>}
  */
 function runDecoder(path) {
 	return new Promise((resolve, reject) => {
@@ -79,11 +87,11 @@ function runDecoder(path) {
 			if (errors.length < 1000) errors += chunk
 		})
 		ffmpeg.on("error", reject)
-		ffmpeg.on("close", (_, signal) => {
+		ffmpeg.on("close", (code, signal) => {
 			// for example when the system has no memory left
 			if (signal) reject(new Error(`ffmpeg was stopped by ${signal}`))
-			// an exit code is fine: damaged files give errors, but often also most of their audio
-			else resolve({ bytes: Buffer.concat(chunks), errors })
+			// damaged files give errors, but often also most of their audio
+			else resolve({ bytes: Buffer.concat(chunks), errors, code: code ?? 0 })
 		})
 	})
 }
