@@ -74,10 +74,10 @@ are not used when its recording is over 15 seconds longer or shorter than the fi
   nothing is saved. It is tried 3 times, and again at the next start or when
   another track is added.
 
-The model is made of 4 files, which are not in this repository. `encoder.onnx`
-and `edges.onnx` turn audio into numbers that describe it. They come from
-[Essentia's MAEST and Discogs-EffNet](https://essentia.upf.edu/models.html),
-for non-commercial use only. `head.json` and `head.bin` turn these numbers into our 7 measurements,
+The model is made of 3 files, which are not in this repository. `encoder.onnx`
+turns 10 seconds of audio into numbers that describe it. It comes from
+[Essentia's MAEST](https://essentia.upf.edu/models.html), for non-commercial
+use only. `head.json` and `head.bin` turn the descriptions of 14 parts of a track into our 7 measurements,
 and are trained on the tracks of the library that Spotify had measured. The
 scripts and data that made them are kept privately with the model, and are not
 needed to run the app. The `model` column has a hash of these files: after

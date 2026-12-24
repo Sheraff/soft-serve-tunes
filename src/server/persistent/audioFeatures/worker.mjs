@@ -1,6 +1,6 @@
 // @ts-check
 import { setPriority } from "node:os"
-import { UnreadableFile, checkDecoder, describe, loadEncoders } from "./describe.mjs"
+import { UnreadableFile, checkDecoder, describe, loadEncoder } from "./describe.mjs"
 import { loadHead } from "./head.mjs"
 
 /*
@@ -16,15 +16,15 @@ const THREADS = 2
 setPriority(19)
 
 // errors here stop the process, which ./index.ts notices
-const [encoders, head] = await Promise.all([
-	loadEncoders(MODEL_FOLDER, THREADS),
+const [encoder, head] = await Promise.all([
+	loadEncoder(MODEL_FOLDER, THREADS),
 	loadHead(MODEL_FOLDER),
 	checkDecoder(),
 ])
 
 process.on("message", async (/** @type {{ path: string }} */ { path }) => {
 	try {
-		const features = head(await describe(encoders, path))
+		const features = head(await describe(encoder, path))
 		process.send?.({ features })
 	} catch (e) {
 		const message = e instanceof Error ? e.message : String(e)

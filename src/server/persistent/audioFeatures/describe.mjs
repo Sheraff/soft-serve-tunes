@@ -20,17 +20,17 @@ const { default: ort } = await import("onnxruntime-node")
 const MAX_SECONDS = 30 * 60
 const MIN_SECONDS = 5
 
-/** The encoder listens to 30s at a time, and to 3 such windows spread over the track */
-const WINDOWS = 3
-const WINDOW_FRAMES = 1876
-const WINDOW_SAMPLES = WINDOW_FRAMES * 256
+/** The encoder listens to 10s at a time */
+const WINDOW_FRAMES = 626
+/**
+ * It hears that many parts spread over the track, then how the track starts
+ * and ends. Those two are described on their own: this is mostly where the
+ * audience of a live recording can be heard.
+ */
+const SPREAD_WINDOWS = 12
 /** Normalization that the encoder was trained with */
 const MEL_MEAN = 2.06755686098554
 const MEL_SCALE = 2 * 1.268292820667291
-
-/** The edges encoder listens to patches of 2s: the first and the last ones of the track */
-const PATCH_FRAMES = 128
-const EDGE_PATCHES = 4
 
 const INT_16 = 32768
 
@@ -164,106 +164,84 @@ function describeSpectrogram(mel) {
 }
 
 /**
- * For each layer of the encoder: its two summary tokens, then the average and
- * the variation of all the other tokens. Averaged over the windows.
+ * What the encoder hears in one window: its two summary tokens, then the
+ * average and the variation of all the other tokens.
  * @param {Encoder} encoder
- * @param {Float32Array} samples
+ * @param {Float32Array} mel of the whole track
+ * @param {number} position of the window, from 0 (start of the track) to 1 (end)
  */
-async function describeMusic(encoder, samples) {
-	/** @type {Float64Array | undefined} */
-	let result
-	for (let i = 0; i < WINDOWS; i++) {
-		const start = Math.floor(Math.max(0, samples.length - WINDOW_SAMPLES) * (i + 0.5) / WINDOWS)
-		const mel = melSpectrogram(samples.subarray(start, start + WINDOW_SAMPLES))
-		// what is missing from a track shorter than the window is silence
-		const input = new Float32Array(WINDOW_FRAMES * BANDS)
-		input.set(mel.subarray(0, input.length))
-		for (let j = 0; j < input.length; j++) input[j] = (input[j] - MEL_MEAN) / MEL_SCALE
-		const outputs = await encoder.run({ [encoder.inputNames[0]]: new ort.Tensor("float32", input, [1, WINDOW_FRAMES, BANDS]) })
-		let offset = 0
-		for (const name of encoder.outputNames) {
-			const { data, dims } = outputs[name]
-			const values = /** @type {Float32Array} */ (data)
-			const [, tokens, size] = dims
-			result ||= new Float64Array(encoder.outputNames.length * 4 * size)
-			for (let k = 0; k < size; k++) {
-				let sum = 0
-				let squares = 0
-				for (let token = 2; token < tokens; token++) {
-					const value = values[token * size + k]
-					sum += value
-					squares += value ** 2
-				}
-				const mean = sum / (tokens - 2)
-				result[offset + k] += values[k] / WINDOWS
-				result[offset + size + k] += values[size + k] / WINDOWS
-				result[offset + size * 2 + k] += mean / WINDOWS
-				result[offset + size * 3 + k] += Math.sqrt(Math.max(0, squares / (tokens - 2) - mean ** 2)) / WINDOWS
-			}
-			offset += size * 4
+export async function describeWindow(encoder, mel, position) {
+	const start = Math.floor(Math.max(0, mel.length / BANDS - WINDOW_FRAMES) * position)
+	// what is missing from a track shorter than the window is silence
+	const input = new Float32Array(WINDOW_FRAMES * BANDS)
+	input.set(mel.subarray(start * BANDS, (start + WINDOW_FRAMES) * BANDS))
+	for (let i = 0; i < input.length; i++) input[i] = (input[i] - MEL_MEAN) / MEL_SCALE
+	const outputs = await encoder.run({ [encoder.inputNames[0]]: new ort.Tensor("float32", input, [1, WINDOW_FRAMES, BANDS]) })
+	const { data, dims } = outputs[encoder.outputNames[0]]
+	const values = /** @type {Float32Array} */ (data)
+	const [, tokens, size] = dims
+	const result = new Float64Array(size * 4)
+	for (let i = 0; i < size; i++) {
+		let sum = 0
+		let squares = 0
+		for (let token = 2; token < tokens; token++) {
+			const value = values[token * size + i]
+			sum += value
+			squares += value ** 2
 		}
-	}
-	return /** @type {Float64Array} */ (result)
-}
-
-/**
- * How the track starts, then how it ends. This is mostly where the audience of
- * a live recording can be heard, and the other encoder doesn't listen there.
- * @param {Encoder} encoder
- * @param {Float32Array} mel
- */
-async function describeEdges(encoder, mel) {
-	const size = PATCH_FRAMES * BANDS
-	const patches = Math.floor(mel.length / size)
-	const count = Math.min(EDGE_PATCHES, patches)
-	/** @type {number[]} */
-	const result = []
-	for (const first of [0, patches - count]) {
-		const input = mel.slice(first * size, (first + count) * size)
-		const { embeddings } = await encoder.run({ melspectrogram: new ort.Tensor("float32", input, [count, PATCH_FRAMES, BANDS]) }, ["embeddings"])
-		const values = /** @type {Float32Array} */ (embeddings.data)
-		const length = values.length / count
-		for (let i = 0; i < length; i++) {
-			let sum = 0
-			for (let patch = 0; patch < count; patch++) sum += values[patch * length + i]
-			result.push(sum / count)
-		}
+		const mean = sum / (tokens - 2)
+		result[i] = values[i]
+		result[size + i] = values[size + i]
+		result[size * 2 + i] = mean
+		result[size * 3 + i] = Math.sqrt(Math.max(0, squares / (tokens - 2) - mean ** 2))
 	}
 	return result
 }
 
 /**
- * @typedef {import("onnxruntime-node").InferenceSession} Encoder
- * @typedef {{ music: Encoder, edges: Encoder }} Encoders
+ * @param {Encoder} encoder
+ * @param {Float32Array} mel
  */
+async function describeMusic(encoder, mel) {
+	const start = await describeWindow(encoder, mel, 0)
+	const end = await describeWindow(encoder, mel, 1)
+	const average = new Float64Array(start.length)
+	for (let i = 0; i < SPREAD_WINDOWS; i++) {
+		const window = await describeWindow(encoder, mel, (i + 0.5) / SPREAD_WINDOWS)
+		for (let j = 0; j < average.length; j++) average[j] += window[j] / SPREAD_WINDOWS
+	}
+	return [average, start, end]
+}
+
+/** @typedef {import("onnxruntime-node").InferenceSession} Encoder */
 
 /**
  * @param {string} folder of the model
  * @param {number} threads
- * @returns {Promise<Encoders>}
+ * @returns {Promise<Encoder>}
  */
-export async function loadEncoders(folder, threads) {
-	const load = (/** @type {string} */ file) => ort.InferenceSession.create(
-		join(folder, file),
-		{ executionProviders: ["cpu"], intraOpNumThreads: threads, interOpNumThreads: 1 }
-	)
-	const [music, edges] = await Promise.all([load("encoder.onnx"), load("edges.onnx")])
-	return { music, edges }
+export function loadEncoder(folder, threads) {
+	return ort.InferenceSession.create(join(folder, "encoder.onnx"), {
+		executionProviders: ["cpu"],
+		intraOpNumThreads: threads,
+		interOpNumThreads: 1,
+		// it would keep a lot more memory than is needed, and is not faster here
+		enableCpuMemArena: false,
+	})
 }
 
 /**
- * @param {Encoders} encoders
+ * @param {Encoder} encoder
  * @param {string} path of an audio file
  * @returns {Promise<Float32Array>}
  */
-export async function describe({ music, edges }, path) {
+export async function describe(encoder, path) {
 	const samples = await decode(path)
 	const mel = melSpectrogram(samples)
 	const parts = [
 		describeLoudness(samples),
 		describeSpectrogram(mel),
-		await describeMusic(music, samples),
-		await describeEdges(edges, mel),
+		...await describeMusic(encoder, mel),
 	]
 	const description = new Float32Array(parts.reduce((sum, part) => sum + part.length, 0))
 	let offset = 0

@@ -115,7 +115,8 @@ test("the worker measures music, and reports files without any", needsModel, asy
 		assert.deepEqual(Object.keys(measured.features), features)
 		for (const value of Object.values(measured.features)) assert.ok(value >= 0 && value <= 1, `${value} is not between 0 and 1`)
 		assert.ok(measured.features.instrumentalness > 0.5, "nobody sings in this file")
-		assert.ok(measured.features.speechiness < 0.2, "nobody speaks in this file")
+		// above 0.33, Spotify takes it for speech mixed with music
+		assert.ok(measured.features.speechiness < 0.33, "nobody speaks in this file")
 		worker.send({ path: text })
 		const [failed] = await once(worker, "message")
 		assert.match(failed.unreadable, /only 0.0s of audio/)

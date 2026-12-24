@@ -25,7 +25,7 @@ import { socketServer } from "utils/typedWs/server"
 const WORKER_PATH = join(process.cwd(), "src", "server", "persistent", "audioFeatures", "worker.mjs")
 
 const MODEL_FOLDER = resolvePath(process.cwd(), env.AUDIO_FEATURES_MODEL_FOLDER)
-const MODEL_FILES = ["encoder.onnx", "edges.onnx", "head.json", "head.bin"]
+const MODEL_FILES = ["encoder.onnx", "head.json", "head.bin"]
 
 const TRACK_TIMEOUT = 5 * 60_000
 /** How long to wait for other tracks before stopping the worker, and telling the clients about the new values */
