@@ -23,7 +23,7 @@ FROM docker.io/mwader/static-ffmpeg:9.1-1@sha256:52d9dd0ea1d6521e6205634f27bb187
 FROM base AS build
 # onnxruntime-node would otherwise download its version for Nvidia cards.
 ENV ONNXRUNTIME_NODE_INSTALL=skip
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json .npmrc ./
 # `npm ci` ends with `prisma generate`, which reads the schema.
 COPY prisma/schema.prisma prisma/schema.prisma
 RUN npm ci
