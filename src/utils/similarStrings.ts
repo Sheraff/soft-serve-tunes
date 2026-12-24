@@ -1,4 +1,4 @@
-import damLev from "components/Header/Search/worker/damLev"
+import damLev from "./damLev"
 import { simplifiedName } from "./sanitizeString"
 
 export default function similarStrings(a: string, b: string) {

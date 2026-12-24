@@ -1,26 +1,16 @@
-import { useRef, useState, useEffect, type RefObject, useMemo } from "react"
+import { useRef, useState, useEffect, type RefObject } from "react"
+import { createWorkerMatcher } from "utils/bloodhound/client"
 
-type MinimumWorkerDataObject = { name: string }
+/** What the list is until there is a first answer, or while the input is empty. */
+export const notSearched: never[] = []
 
-type Obj = {
-	[key: string]: Obj | string | Obj[] | string[]
-}
-
-function getIn(obj: Obj | string, [key, ...path]: string[]): string {
-	if (typeof obj === "string")
-		return obj
-	if (!key)
-		return ""
-	const next = obj[key]
-	if (!next)
-		return ""
-	if (Array.isArray(next))
-		return next.map(branch => getIn(branch, path)).join(" ")
-	return getIn(next, path)
-}
-
+/**
+ * The items of `dataList` that are most like what is in an input, best first.
+ *
+ * With a `size`, items that are nothing like it are left out. Without one, they are all there, after the others.
+ */
 export default function useAsyncInputStringDistance<
-	T extends MinimumWorkerDataObject,
+	T extends { name: string },
 	TSelected = T[],
 >({
 	inputRef,
@@ -32,89 +22,65 @@ export default function useAsyncInputStringDistance<
 	inputRef: RefObject<HTMLInputElement>,
 	size?: number,
 	dataList: T[],
+	/** Where the text to search in is, such as `artist.name`. Can go through arrays. */
 	keys?: string[],
 	select?: (list: T[]) => TSelected,
 }): TSelected {
-	const worker = useRef<Worker | null>(null)
 	const [list, setList] = useState<TSelected>(() => select
 		? select([])
-		: [] as unknown as TSelected
-	)
-
-	// use namedObjects to pass less data to/from worker, use `namedObjects.id`to map back to `dataList` index
-	const namedObjects = useMemo(() =>
-		dataList.map((item, id) => ({
-			name: keys.map(key => getIn(item, key.split("."))).join(" ").toLowerCase(),
-			id,
-		})),
-		[dataList, ...keys]
+		: notSearched as unknown as TSelected
 	)
 
 	// these refs to avoid re-running useEffects
 	const selectRef = useRef(select)
 	selectRef.current = select
 
+	const keyList = keys.join()
 	useEffect(() => {
-		const { current: inputMemo } = inputRef
-		if (!inputMemo) return
+		const { current: input } = inputRef
+		if (!input) return
 
-		const workerMemo = new Worker(
-			new URL("./worker/asyncInput.worker.ts", import.meta.url),
-			{ type: "module" }
+		const show = (results: T[]) => setList(selectRef.current
+			? selectRef.current(results)
+			: results as unknown as TSelected
 		)
-		worker.current = workerMemo
-		const onMessage = ({
-			data
-		}: {
-			data: {
-				list: Uint16Array
-				input: string
-			}
-		}) => {
-			if (inputMemo.value.toLowerCase().startsWith(data.input)) {
-				const newList = [] as T[] // might not actually be `T` if dataList has changed since then
-				for (let i = 0; i < data.list.length; i++) {
-					newList.push(dataList[data.list[i]!]!)
-				}
-				if (selectRef.current)
-					setList(selectRef.current(newList))
-				else
-					setList(newList as unknown as TSelected)
-			}
-		}
-		workerMemo.addEventListener("message", onMessage)
-		return () => {
-			workerMemo.removeEventListener("message", onMessage)
-			workerMemo.terminate()
-		}
-	}, [inputRef, dataList])
+		// matches are places in this list, and some users of this sort `dataList` in place
+		const items = dataList.slice()
+		const matcher = items.length
+			? createWorkerMatcher(items, { keys: keyList.split(","), limit: size })
+			: null
 
-	useEffect(() => {
-		const { current: inputMemo } = inputRef
-		if (!worker.current || !inputMemo) return
-
-		worker.current.postMessage({ type: "list", list: namedObjects, size })
 		let lastInputValue: string
-		const onInput = () => {
-			const value = inputMemo.value.trim().toLowerCase()
-			if (worker.current && value) {
-				if (lastInputValue === value) return
-				worker.current.postMessage({ type: "input", input: value })
-			} else if (!value) {
-				if (selectRef.current)
-					setList(selectRef.current([]))
-				else
-					setList([] as unknown as TSelected)
-			}
+		const onInput = async () => {
+			const value = input.value.trim()
+			if (value && lastInputValue === value) return
 			lastInputValue = value
+			if (!value) {
+				show(notSearched)
+				return
+			}
+			try {
+				const matches = await matcher?.search(value)
+				// there is a newer search, or the input was emptied, or this list isn't used anymore
+				if (!matches || lastInputValue !== value) return
+				const found = matches.map(({ index }) => items[index]!)
+				if (size === Infinity) {
+					const indices = new Set(matches.map(({ index }) => index))
+					found.push(...items.filter((_, i) => !indices.has(i)))
+				}
+				show(found)
+			} catch (error) {
+				console.error("Search failed", error)
+			}
 		}
 		onInput()
 
-		inputMemo.addEventListener("input", onInput, { passive: true })
+		input.addEventListener("input", onInput, { passive: true })
 		return () => {
-			inputMemo.removeEventListener("input", onInput)
+			input.removeEventListener("input", onInput)
+			matcher?.close()
 		}
-	}, [namedObjects, size, inputRef])
+	}, [inputRef, dataList, keyList, size])
 
 	return list
 }

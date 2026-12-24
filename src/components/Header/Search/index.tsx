@@ -1,5 +1,5 @@
 import { type CSSProperties, useEffect, useId, useRef, useState, useDeferredValue, type RefObject, forwardRef, ForwardedRef } from "react"
-import useAsyncInputStringDistance from "./useAsyncInputFilter"
+import useAsyncInputStringDistance, { notSearched } from "./useAsyncInputFilter"
 import styles from "./index.module.css"
 import ArtistList from "components/ArtistList"
 import AlbumList from "components/AlbumList"
@@ -46,8 +46,9 @@ const ArtistSearch = forwardRef(function _ArtistSearch({
 		size: 45,
 		dataList: artistsRaw || defaultArray,
 	})
+	const loading = artists === notSearched
 
-	if (hidden) return null
+	if (hidden || (!loading && !artists.length)) return null
 
 	return (
 		<div>
@@ -56,7 +57,7 @@ const ArtistSearch = forwardRef(function _ArtistSearch({
 				ref={ref}
 				artists={artists}
 				onSelect={({ id }) => onSelect({ type: "artist", id })}
-				loading={!artists.length}
+				loading={loading}
 				forceAvailable={offline}
 			/>
 		</div>
@@ -85,8 +86,9 @@ const AlbumSearch = forwardRef(function _AlbumSearch({
 	})
 	const deferredAlbums = useDeferredValue(_albums)
 	const albums = deferredAlbums.length === 0 ? _albums : deferredAlbums
+	const loading = albums === notSearched
 
-	if (hidden) return null
+	if (hidden || (!loading && !albums.length)) return null
 
 	return (
 		<div>
@@ -96,7 +98,7 @@ const AlbumSearch = forwardRef(function _AlbumSearch({
 				scrollable
 				albums={albums}
 				onSelect={({ id }) => onSelect({ type: "album", id })}
-				loading={!albums.length}
+				loading={loading}
 				forceAvailable={offline}
 			/>
 		</div>
