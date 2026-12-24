@@ -1,5 +1,5 @@
 # The image the app runs from: the built Next.js app, the packages it loads
-# when it runs, and the fpcalc binary. No setting that is secret is in it:
+# when it runs, and the fpcalc and bloodtag binaries. No setting that is secret is in it:
 # those arrive in /app/.env when the container starts.
 #
 # Debian, not Alpine: Prisma's engine and sharp's binaries are the glibc ones.
@@ -12,7 +12,7 @@ RUN apt-get update \
 	&& apt-get install -y --no-install-recommends openssl \
 	&& rm -rf /var/lib/apt/lists/*
 # The same folder in the build and in the final image: the build writes this
-# folder's path into the server code (where fpcalc is looked for).
+# folder's path into the server code (where fpcalc and bloodtag are looked for).
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 
@@ -80,8 +80,8 @@ COPY public ./public
 # Not read by the running app. It is here so that the database's tables can
 # be created or updated from this image, with `prisma db push`.
 COPY prisma/schema.prisma ./prisma/schema.prisma
-# fpcalc, which the app starts to fingerprint a track. Looked for at this
-# exact path.
+# fpcalc, which the app starts to fingerprint a track, and bloodtag, which it
+# starts to read its tags. Looked for at this exact path.
 COPY src/server/persistent/bin ./src/server/persistent/bin
 
 USER node

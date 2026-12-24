@@ -1,4 +1,4 @@
-import { IAudioMetadata, parseFile } from "music-metadata"
+import { parseFile, type AudioMetadata } from "server/persistent/bloodtag"
 import type { NextApiRequest, NextApiResponse } from "next"
 import formidable, { Fields, Files } from "formidable"
 import { mkdir, rename, stat, unlink } from "node:fs/promises"
@@ -70,13 +70,11 @@ export default async function upload(req: NextApiRequest, res: NextApiResponse) 
 			continue
 		}
 		log("event", "event", "fswatcher", `uploading "${name}"`)
-		let metadata: IAudioMetadata
+		let metadata: AudioMetadata
 		try {
 			metadata = await parseFile(upload.filepath)
-			if (!metadata)
-				throw ""
-		} catch {
-			log("error", "error", "fswatcher", `upload failed to parse metadata out of "${name}"`)
+		} catch (error) {
+			log("error", "error", "fswatcher", `upload failed to parse metadata out of "${name}" (${(error as Error).message})`)
 			continue
 		}
 
@@ -187,7 +185,7 @@ async function moveTempFile(origin: string, destination: string) {
 	return true
 }
 
-function directoryFromMetadata(metadata: IAudioMetadata) {
+function directoryFromMetadata(metadata: AudioMetadata) {
 	const { artist, album, albumartist } = metadata.common
 	if (album && albumartist) {
 		const isMultiArtistAlbum = isVariousArtists(albumartist)
@@ -214,7 +212,7 @@ function directoryFromRandom() {
 	return join("__soft-served", string[0], string[1], string[2], string)
 }
 
-function getFileName(metadata: IAudioMetadata, original: string) {
+function getFileName(metadata: AudioMetadata, original: string) {
 	const { title, track: { no } } = metadata.common
 	if (title && typeof no === "number") {
 		const sanitizedTitle = sanitize(title)
@@ -228,14 +226,15 @@ function getFileName(metadata: IAudioMetadata, original: string) {
 	return basename(original)
 }
 
-function dumbExtensionGuessing(metadata: IAudioMetadata, original: string) {
+function dumbExtensionGuessing(metadata: AudioMetadata, original: string) {
 	const { codec, container } = metadata.format
 	switch (true) {
 		case codec?.includes("MPEG-4"):
 			return "mp4"
-		case codec?.includes("MPEG"):
+		// mp4 files can contain mp3 or flac too, those keep their original extension
+		case container === "MPEG":
 			return "mp3"
-		case codec?.includes("FLAC"):
+		case container === "FLAC":
 			return "flac"
 		case codec?.includes("AAC"):
 		case codec?.includes("ALAC"):

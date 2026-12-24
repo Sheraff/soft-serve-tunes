@@ -64,6 +64,7 @@ queue. Metrics contain no file names, paths, IDs or tags.
 - acoustid fingerprinting:
   - fpcalc binary: https://github.com/acoustid/chromaprint/releases
   - [internal readme](src/server/persistent/bin/fpcalc/README.md)
+- audio file metadata: [internal readme](src/server/persistent/bin/bloodtag/README.md)
 - texts: https://chat.openai.com/
 - svg loaders: https://github.com/SamHerbert/SVG-Loaders
 - logos: https://www.vectorlogo.zone/

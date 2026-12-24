@@ -1,7 +1,7 @@
 import { access, stat, readdir } from "node:fs/promises"
 import { type Stats } from "node:fs"
 import { basename, extname, dirname, relative, join } from "node:path"
-import { IAudioMetadata, ICommonTagsResult, parseFile, selectCover } from "music-metadata"
+import { getMissingAudio, parseFile, type AudioMetadata } from "server/persistent/bloodtag"
 import { writeImage } from "utils/writeImage"
 import type { Prisma, Track } from "@prisma/client"
 import { prisma } from "server/db/client"
@@ -60,17 +60,17 @@ export default async function createTrack(path: string, retries = 0): Promise<tr
 		}
 		return true
 	}
-	let _metadata: IAudioMetadata | undefined
+	let metadata: AudioMetadata
 	try {
-		_metadata = await parseFile(path, { duration: true })
-		if (!_metadata) {
-			throw new Error("No metadata")
-		}
-	} catch {
-		log("error", "error", "fswatcher", `could not parse metadata out of ${relativePath}, probably not a music file`)
+		metadata = await parseFile(path, { duration: true })
+	} catch (error) {
+		log("error", "error", "fswatcher", `could not parse metadata out of ${relativePath}, probably not a music file (${(error as Error).message})`)
 		return false
 	}
-	const metadata = _metadata as IAudioMetadata
+	const missingAudio = getMissingAudio(metadata)
+	if (missingAudio) {
+		log("warn", "warn", "fswatcher", `${relativePath} is ${missingAudio}`)
+	}
 
 	{
 		const copy = await prisma.file.findUnique({ where: { path: relativePath } })
@@ -171,9 +171,9 @@ export default async function createTrack(path: string, retries = 0): Promise<tr
 
 		const position = fingerprinted?.no ?? metadata.common.track.no ?? undefined
 
-		const selectedCover = selectCover(metadata.common.picture)
+		const selectedCover = metadata.common.picture?.[0]
 		const { hash, path: imagePath, palette, blur } = selectedCover && selectedCover.data.byteLength
-			? await writeImage(Buffer.from(selectedCover.data), selectedCover.format.split("/")[1], `from createTrack ${name}`)
+			? await writeImage(selectedCover.data, selectedCover.format.split("/")[1], `from createTrack ${name}`)
 			: { hash: "", path: "", palette: undefined, blur: undefined }
 
 		const [correctedArtist, isMultiArtistAlbum] = await (async () => {
@@ -449,7 +449,7 @@ export function notArtistName(name: string) {
 	].includes(simplifiedName(name))
 }
 
-async function getArtist(common: ICommonTagsResult): Promise<[string | undefined, boolean]> {
+async function getArtist(common: AudioMetadata["common"]): Promise<[string | undefined, boolean]> {
 	const isVarious = common.albumartist
 		? isVariousArtists(common.albumartist)
 		: false

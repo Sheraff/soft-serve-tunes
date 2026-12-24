@@ -6,7 +6,7 @@ import { TRPCError } from "@trpc/server"
 import { cleanGenreList, simplifiedName } from "utils/sanitizeString"
 // import { lastFm } from "server/persistent/lastfm"
 import { acoustId } from "server/persistent/acoustId"
-import { parseFile, type IAudioMetadata } from "music-metadata"
+import { parseFile, type AudioMetadata } from "server/persistent/bloodtag"
 import similarStrings from "utils/similarStrings"
 import { computeAlbumCover, computeArtistCover, computeTrackCover } from "server/db/computeCover"
 import { socketServer } from "utils/typedWs/server"
@@ -198,7 +198,7 @@ async function getFingerprinted(
 	name: Awaited<ReturnType<typeof getName>>,
 	album: Awaited<ReturnType<typeof getAlbum>>,
 	artist: Awaited<ReturnType<typeof getArtist>>,
-	metadata: IAudioMetadata
+	metadata: AudioMetadata
 ) {
 	// if none of [name, artist, album] has changed, keep the same mbid
 	if (!input.name && !input.artist && !input.album) {
