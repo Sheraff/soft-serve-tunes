@@ -38,7 +38,7 @@ export default function TracksByTraitSuggestion () {
 				<button
 					type="button"
 					onClick={() => {
-						if (!online) return
+						if (!online || !tracks.length) return
 						navigator.vibrate(1)
 						const currentPlaylist = getPlaylist()
 						makePlaylist({ type: "by-multi-traits", traits: preferredOptions }, title)

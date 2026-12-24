@@ -10,6 +10,7 @@ import type { PrismaClientInitializationError, PrismaClientKnownRequestError, Pr
 import { constants } from "node:fs"
 import { lastFm } from "server/persistent/lastfm"
 import { acoustId } from "server/persistent/acoustId"
+import { audioFeatures } from "server/persistent/audioFeatures"
 import { cleanGenreList, simplifiedName } from "utils/sanitizeString"
 import log from "utils/logger"
 import retryable from "utils/retryable"
@@ -50,12 +51,15 @@ export default async function createTrack(path: string, retries = 0): Promise<tr
 			return false // true or false? is this "success file exists" or "failure track wasn't created"?
 		} catch {
 			log("info", "info", "fswatcher", `track already exists but file was missing, linking ${relativePath}`)
-			await retryable(() =>
+			const { trackId } = await retryable(() =>
 				prisma.file.update({
 					where: { ino: stats.ino },
 					data: { path: relativePath },
+					select: { trackId: true },
 				})
 			)
+			// it is skipped if its turn comes during the move
+			audioFeatures.enqueue(trackId)
 			log("event", "event", "fswatcher", `linked to existing track ${relativePath}`)
 		}
 		return true
@@ -381,6 +385,7 @@ export default async function createTrack(path: string, retries = 0): Promise<tr
 			}, isMultiArtistAlbum)
 		}
 		log("event", "event", "fswatcher", `added ${relativePath}`)
+		audioFeatures.enqueue(track.id)
 		await computeTrackCover(track.id, { album: true, artist: true })
 		socketServer.emit("add", { type: "track", id: track.id })
 		if (track.artistId) socketServer.emit("add", { type: "artist", id: track.artistId })
