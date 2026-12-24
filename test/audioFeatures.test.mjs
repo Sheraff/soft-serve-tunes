@@ -108,6 +108,12 @@ test("the head mixes the features of known tracks", async () => {
 test("only the file is blamed for what comes from the file", async () => {
 	assert.equal((await decode(music)).length, 40 * SAMPLE_RATE)
 	await assert.rejects(decode(text), UnreadableFile)
+	// ffmpeg has other exit codes for these
+	for (const name of ["empty.ogg", "cut.flac"]) {
+		const path = join(folder, name)
+		await writeFile(path, name === "cut.flac" ? "fLaC\0\0\0\x22" : "")
+		await assert.rejects(decode(path), UnreadableFile, name)
+	}
 	const isNotTheFile = (/** @type {unknown} */ e) => e instanceof Error && !(e instanceof UnreadableFile)
 	await assert.rejects(decode(join(folder, "missing.mp3")), isNotTheFile)
 	await withoutFfmpeg(async () => {
@@ -117,6 +123,9 @@ test("only the file is blamed for what comes from the file", async () => {
 		// like when there is no memory left
 		await writeFile(join(folder, "ffmpeg"), "#!/bin/sh\necho Cannot allocate memory >&2\nexit 244\n")
 		await chmod(join(folder, "ffmpeg"), 0o755)
+		await assert.rejects(decode(music), isNotTheFile)
+		// or when it fails after some of the audio
+		await writeFile(join(folder, "ffmpeg"), "#!/bin/sh\n/usr/bin/head -c 320000 /dev/zero\nexit 244\n")
 		await assert.rejects(decode(music), isNotTheFile)
 		await rm(join(folder, "ffmpeg"))
 	})

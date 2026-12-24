@@ -97,7 +97,7 @@ COPY src/server/persistent/bin ./src/server/persistent/bin
 # The process that measures audio features, which the app starts from its source
 # files. The model that it needs is not in the image: mount its folder on
 # /app/model/audio-features. Without it the app works, but doesn't measure
-# new tracks. See "Audio features" in the README.
+# tracks. See "Audio features" in the README.
 COPY src/server/persistent/audioFeatures ./src/server/persistent/audioFeatures
 COPY --from=ffmpeg /ffmpeg /usr/local/bin/ffmpeg
 

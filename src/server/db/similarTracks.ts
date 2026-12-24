@@ -41,14 +41,15 @@ function getSpread(vectors: Float32Array[]) {
 
 /** @returns tracks from the most similar, without the seeds. None if the seeds have not been measured yet. */
 export async function getSimilarTracks(seedIds: string[], count: number) {
-	const seeds = await prisma.trackFeatures.findMany({
-		where: { trackId: { in: seedIds }, vector: { not: null } },
-		select: { model: true, vector: true, track: { select: { simplified: true, artistId: true } } },
+	const seeds = await prisma.track.findMany({
+		where: { id: { in: seedIds } },
+		select: { simplified: true, artistId: true, features: { select: { model: true, vector: true } } },
 	})
-	if (!seeds.length) return []
-	// vectors made by different versions of the model cannot be compared
-	const { model } = seeds[0]!
-	const playlist = getSpread(seeds.filter(seed => seed.model === model).map(seed => readVector(seed.vector!)))
+	const measured = seeds.flatMap(({ features }) => features?.vector ? [{ model: features.model, vector: features.vector }] : [])
+	if (!measured.length) return []
+	// Vectors made by different versions of the model cannot be compared. Once sorted, the version of most seeds is in the middle.
+	const model = measured.map(seed => seed.model).sort()[measured.length >> 1]!
+	const playlist = getSpread(measured.filter(seed => seed.model === model).map(seed => readVector(seed.vector)))
 
 	const candidates = (await prisma.trackFeatures.findMany({
 		where: {
@@ -70,7 +71,7 @@ export async function getSimilarTracks(seedIds: string[], count: number) {
 		})
 		.sort((a, b) => a.distance - b.distance)
 		// a lot more than needed, because many are left out below
-		.slice(0, count * 20)
+		.slice(0, count * 40)
 
 	const tracks = await prisma.track.findMany({
 		where: { id: { in: ranked.map(({ trackId }) => trackId) } },
@@ -85,7 +86,7 @@ export async function getSimilarTracks(seedIds: string[], count: number) {
 	const byId = new Map(tracks.map(track => [track.id, track]))
 	const perArtist = new Map<string, number>()
 	// nothing sounds more like a song than the same song on another album
-	const songs = new Set(seeds.map(({ track }) => `${track.artistId} ${track.simplified}`))
+	const songs = new Set(seeds.map(({ artistId, simplified }) => `${artistId} ${simplified}`))
 	return ranked
 		.flatMap(({ trackId }) => {
 			const track = byId.get(trackId)

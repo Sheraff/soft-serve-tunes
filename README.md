@@ -70,10 +70,10 @@ to measure in the file.
   work.
 - It needs `ffmpeg`, and a model in the folder that
   `AUDIO_FEATURES_MODEL_FOLDER` names (`model/audio-features` by default).
-  Without the model the app works, but new tracks are not measured.
+  Without the model the app works, but tracks are not measured.
 - When something else than the file is the problem (no `ffmpeg`, no memory...),
-  nothing is saved. It is tried 3 times, and again at the next start or when
-  another track is added.
+  nothing is saved. A track is tried 3 times at most, and 3 problems in a row stop
+  everything. The rest is measured at the next start, or when a track is added.
 
 The model is made of 3 files, which are not in this repository. `encoder.onnx`
 turns 10 seconds of audio into numbers that describe it. It comes from

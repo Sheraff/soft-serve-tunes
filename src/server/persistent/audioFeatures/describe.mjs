@@ -38,10 +38,11 @@ const INT_16 = 32768
 
 /**
  * Exit codes of ffmpeg when the file is the problem: none, only errors while
- * decoding, invalid data, and no audio in the file. Any other (no memory,
+ * decoding, invalid data, unexpected end, no audio in the file, and input error.
+ * The last one can also be the disk, which is checked. Any other (no memory,
  * missing library...) could happen with a good file.
  */
-const FILE_EXIT_CODES = [0, 69, 183, 234]
+const FILE_EXIT_CODES = [0, 69, 183, 187, 234, 251]
 
 /** The problem is the file itself, any other error could happen with all files */
 export class UnreadableFile extends Error { }
@@ -57,11 +58,15 @@ export async function checkDecoder() {
  */
 export async function decode(path) {
 	const { bytes, errors, code } = await runDecoder(path)
+	// even with some audio: the rest might be missing
+	if (!FILE_EXIT_CODES.includes(code)) throw new Error(`ffmpeg failed with code ${code}. ${errors.slice(0, 300)}`.trim())
 	const samples = new Float32Array(bytes.length >> 1)
-	if (samples.length < MIN_SECONDS * SAMPLE_RATE) {
-		if (!FILE_EXIT_CODES.includes(code)) throw new Error(`ffmpeg failed with code ${code}. ${errors.slice(0, 300)}`.trim())
+	const isTooShort = samples.length < MIN_SECONDS * SAMPLE_RATE
+	if (code !== 0 || isTooShort) {
 		// throws if the disk is the problem
 		for await (const _ of createReadStream(path));
+	}
+	if (isTooShort) {
 		throw new UnreadableFile(`only ${(samples.length / SAMPLE_RATE).toFixed(1)}s of audio could be read. ${errors.slice(0, 300)}`.trim())
 	}
 	for (let i = 0; i < samples.length; i++) samples[i] = bytes.readInt16LE(i * 2) / INT_16

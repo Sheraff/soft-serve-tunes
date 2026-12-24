@@ -375,7 +375,6 @@ class Spotify {
 			let artistObject = spotifyTrack?.artist
 			let albumObject = spotifyTrack?.album
 			let albumImageData
-			let spotifyTrackId = spotifyTrack?.id
 			let changedTrack = false
 			trackCreate: if (!spotifyTrack) {
 				const search = fuzzySearch
@@ -711,7 +710,6 @@ class Spotify {
 				artistObject = newTrack.artist
 				albumObject = newTrack.album
 				albumImageData = candidate.album.images
-				spotifyTrackId = newTrack.id
 				changedTrack = true
 			}
 			albumFill: if (albumObject && !albumObject.imageId) {

@@ -56,7 +56,8 @@ export default function WatcherSocket () {
 	useEffect(() => {
 		if (!("serviceWorker" in navigator)) return
 		const controller = new AbortController()
-		const unsubscribeSet = new Set<() => void>()
+		/** updates that wait for a convenient time, by query: only the latest of each query matters */
+		const pendingUpdates = new Map<string, () => void>()
 		navigator.serviceWorker.ready.then((registration) => {
 			if (controller.signal.aborted) {
 				return
@@ -85,6 +86,7 @@ export default function WatcherSocket () {
 						} else if (queryClient.getQueryState([queryKey, queryParams], { type: "active" })) {
 							const cache = queryClient.getQueryCache()
 							const hash = hashQueryKey([queryKey, queryParams])
+							pendingUpdates.get(hash)?.()
 							const cacheUnsubscribe = cache.subscribe((event) => {
 								if (event.type === "observerRemoved" || event.type === "observerAdded") {
 									if (hashQueryKey(event.query.queryKey) === hash) {
@@ -104,9 +106,9 @@ export default function WatcherSocket () {
 							const unsubscribe = () => {
 								cacheUnsubscribe()
 								focusUnsubscribe()
-								unsubscribeSet.delete(unsubscribe)
+								pendingUpdates.delete(hash)
 							}
-							unsubscribeSet.add(unsubscribe)
+							pendingUpdates.set(hash, unsubscribe)
 						}
 					} else {
 						queryClient.invalidateQueries([queryKey, queryParams])
@@ -115,7 +117,7 @@ export default function WatcherSocket () {
 			}, { signal: controller.signal })
 		})
 		return () => {
-			unsubscribeSet.forEach((unsubscribe) => unsubscribe())
+			pendingUpdates.forEach((unsubscribe) => unsubscribe())
 			controller.abort()
 		}
 	}, [trpcClient, queryClient])
