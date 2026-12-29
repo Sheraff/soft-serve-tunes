@@ -369,9 +369,10 @@ export default async function createTrack(path: string, retries = 0): Promise<tr
 			if (fingerprinted?.album?.genres) baseAlbumGenres.push(...fingerprinted.album.genres.map(({ name }) => name))
 			const albumGenres = cleanGenreList(baseAlbumGenres)
 
-			linkedAlbum = await linkAlbum(track.id, {
+			const albumSimplified = simplifiedName(correctedAlbum)
+			const albumCreate = {
 				name: correctedAlbum,
-				simplified: simplifiedName(correctedAlbum),
+				simplified: albumSimplified,
 				artistId,
 				year: metadata.common.year,
 				tracksCount: fingerprinted?.of ?? metadata.common.track.of ?? undefined,
@@ -382,7 +383,20 @@ export default async function createTrack(path: string, retries = 0): Promise<tr
 						create: { name, simplified }
 					}))
 				}
-			}, isMultiArtistAlbum)
+			}
+			try {
+				linkedAlbum = await linkAlbum(track.id, albumCreate, isMultiArtistAlbum)
+			} catch (e) {
+				if (!isDuplicateTrackError(e)) throw e
+				// the album already has this track: without this, the new one would stay in the library without an album
+				await retryable(() => prisma.track.delete({ where: { id: track.id } })) // also deletes its `File`
+				const existing = await prisma.track.findFirst({
+					where: { simplified: track.simplified, artistId: track.artistId, album: { simplified: albumSimplified } },
+					select: { file: { select: { path: true } } },
+				})
+				log("warn", "warn", "fswatcher", `${relativePath} was not added, "${correctedAlbum}" already has "${correctedTrack}": ${existing?.file?.path ?? "unknown file"}`)
+				return false
+			}
 		}
 		log("event", "event", "fswatcher", `added ${relativePath}`)
 		audioFeatures.enqueue(track.id)
@@ -412,25 +426,53 @@ export default async function createTrack(path: string, retries = 0): Promise<tr
 	}
 }
 
+/** P2002 on `@@unique([simplified, artistId, albumId])` */
+function isDuplicateTrackError(e: unknown) {
+	const { code, meta } = e as Partial<PrismaClientKnownRequestError>
+	return code === "P2002"
+		&& Array.isArray(meta?.target)
+		&& meta!.target.includes("simplified")
+		&& meta!.target.includes("albumId")
+}
+
 let retryTimeout: NodeJS.Timeout | null = null
+let isRetrying = false
 export async function tryAgainLater(path?: string, count = -1) {
-	if (retryTimeout) clearTimeout(retryTimeout)
 	if (path) {
 		const relativePath = relative(env.NEXT_PUBLIC_MUSIC_LIBRARY_FOLDER, path)
 		await retryable(() => prisma.fileToCreate.create({ data: { path: relativePath, count: count + 1 } }))
 	}
 	const howManyLeft = await prisma.fileToCreate.count()
-	if (howManyLeft) {
-		retryTimeout = setTimeout(async () => {
-			retryTimeout = null
-			const items = await prisma.fileToCreate.findMany()
-			for (const item of items) {
-				log("info", "wait", "fswatcher", `retrying (#${item.count}) to create file ${item.path}`)
-				const absolutePath = join(env.NEXT_PUBLIC_MUSIC_LIBRARY_FOLDER, item.path)
+	// `retryFiles` calls this function when it's done, a timer started before that could make it overlap with itself
+	if (!howManyLeft || isRetrying) return
+	// no `await` between here and `setTimeout`, otherwise simultaneous calls could each start a timer
+	if (retryTimeout) clearTimeout(retryTimeout)
+	retryTimeout = setTimeout(retryFiles, 180_000)
+}
+
+async function retryFiles() {
+	retryTimeout = null
+	isRetrying = true
+	try {
+		const items = await prisma.fileToCreate.findMany()
+		for (const item of items) {
+			log("info", "wait", "fswatcher", `retrying (#${item.count}) to create file ${item.path}`)
+			const absolutePath = join(env.NEXT_PUBLIC_MUSIC_LIBRARY_FOLDER, item.path)
+			try {
 				await createTrack(absolutePath)
+			} catch (e) {
+				// catching so that a file that fails doesn't prevent the next ones from being retried
+				log("error", "error", "fswatcher", `failed to retry ${item.path}`)
+				console.error(e)
 			}
-		}, 180_000)
+		}
+	} catch (e) {
+		log("error", "error", "fswatcher", "failed to list the files to retry")
+		console.error(e)
+	} finally {
+		isRetrying = false
 	}
+	await tryAgainLater()
 }
 
 export function isVariousArtists(name: string) {
