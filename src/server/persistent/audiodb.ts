@@ -99,7 +99,10 @@ class AudioDb {
 		log("info", "fetch", "audiodb", `${url}`)
 		return retryable(async () => {
 			const response = await this.#queue.push(() => fetch(url))
-			if (response.status === 200 && response.headers.get("Content-Type") !== "application/json") {
+			// can be followed by a charset: "application/json; charset=utf-8"
+			const contentType = response.headers.get("Content-Type")
+			if (response.status === 200 && !contentType?.startsWith("application/json")) {
+				log("warn", "warn", "audiodb", `expected JSON but received ${contentType} from ${url}`)
 				await response.body?.cancel()
 				return
 			}
@@ -295,7 +298,7 @@ class AudioDb {
 				if (json?.album && json.album.length > 0) return json
 			}
 			if (album.artist?.name) {
-				const json = await this.#audiodbFetch("searchalbum", ["s", sanitizeString(album.name)], ["a", sanitizeString(album.artist.name)])
+				const json = await this.#audiodbFetch("searchalbum", ["s", sanitizeString(album.artist.name)], ["a", sanitizeString(album.name)])
 				if (json?.album && json.album.length > 0) return json
 			}
 		})()

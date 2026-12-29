@@ -19,6 +19,10 @@ const lastFmErrorSchema = z
 		error: z.number(),
 	})
 
+// https://www.last.fm/api/errorcodes
+const LASTFM_NOT_FOUND = 6
+const LASTFM_RATE_LIMIT = 29
+
 const lastFmCorrectionArtistSchema = z
 	.object({
 		corrections: z.union([
@@ -261,17 +265,23 @@ class LastFM {
 		const json = await retryable(async () => {
 			const data = await this.#queue.push(() => fetch(url))
 			const json = await data.json()
-			const parsed = z.union([schema, lastFmErrorSchema]).parse(json)
-			if ("error" in parsed) {
-				if (parsed.error === 29 || parsed.error === 11 || parsed.error === 2) {
+			// errors first: every field of the other schemas is optional, so they accept an error as an empty result
+			const error = lastFmErrorSchema.safeParse(json)
+			if (error.success) {
+				return error.data
+			}
+			return schema.parse(json) as z.infer<T>
+		})
+		if ("error" in json) {
+			if (json.error !== LASTFM_NOT_FOUND) {
+				if (json.error === LASTFM_RATE_LIMIT) {
 					this.#queue.delay()
 				}
-				log("error", parsed.error.toString(), "lastfm", `${url}: ${parsed.message}`)
-				throw new Error(parsed.message)
-			} else {
-				return parsed
+				log("error", "error", "lastfm", `${new URL(url).searchParams.get("method")} refused (${json.error}): ${json.message}`)
 			}
-		}) as z.infer<T>
+			// callers handle an empty result, but would get stuck on an exception
+			return {} as z.infer<T>
+		}
 		this.#pastResponses.set(string, json)
 		this.#pastRequests.push(string)
 		if (this.#pastRequests.length > LastFM.STORAGE_LIMIT) {
