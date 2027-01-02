@@ -2,13 +2,13 @@
 
 `bloodprint-linux-x64` and `bloodprint-linux-arm64` are drop-in replacements for `fpcalc` that take about a third of the time. They decode mp3, aac, vorbis, flac and wav, and hand every other format to the original `fpcalc` below (through `FPCALC_FALLBACK`), so keep both.
 
-- source: https://github.com/Sheraff/bloodprint, version 0.1.0, built by its CI from commit `332dfc8`
+- source: https://github.com/Sheraff/bloodprint, version 0.1.0, built by its CI from commit `a993d5b`
 - license: LGPL 2.1 or later (contains parts of FFmpeg)
 - needs glibc 2.34 (Debian 12), and AVX2 on x64
 
 ```
-eedaf295df27d40bc59708a8de061be02c3950ee0b79f20f240f57338b63b3d2  bloodprint-linux-x64
-7cb37327395d0c3737d22454d71b16f26a4352742a034c22481e9ae194389e95  bloodprint-linux-arm64
+9949bae727acf8b091af52b694c5a6cb9ec2c46a96c3569294221aed9769282f  bloodprint-linux-x64
+6f33d2392cdc947ebc99320711859d61c287c16a0612e2364a9a7058276bfa2b  bloodprint-linux-arm64
 ```
 
 ## fpcalc
